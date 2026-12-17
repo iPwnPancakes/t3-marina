@@ -335,12 +335,27 @@ frontend() {
 }
 infra_up() {
     ensure_infra_images
-    "$SAIL" up -d --no-build --pull never --wait --wait-timeout 150 mysql redis laravel.test
-    for i in {1..60}; do
-        if "$SAIL" exec -T mysql mysqladmin ping -h127.0.0.1 --silent >/dev/null 2>&1; then return 0; fi
-        sleep 1
+    # Compose --wait can return early on restored health metadata. Require
+    # a real authenticated query against the app database and a Redis PONG.
+    "$SAIL" up -d --no-build --pull never mysql redis laravel.test
+    local deadline=$((SECONDS + ${1:-120})) mysql redis
+    while :; do
+        mysql=waiting
+        redis=waiting
+        if timeout 8 "$SAIL" exec -T mysql sh -ec '
+            MYSQL_PWD="$MYSQL_PASSWORD" mysql --connect-timeout=3 -h127.0.0.1 \
+                --user="$MYSQL_USER" --database="$MYSQL_DATABASE" --batch --skip-column-names -e "SELECT 1"
+        ' 2>/dev/null | grep -qx 1; then mysql=ready; fi
+        if timeout 8 "$SAIL" exec -T redis redis-cli --raw ping 2>/dev/null | grep -qx PONG; then redis=ready; fi
+        if [[ $mysql == ready && $redis == ready ]]; then
+            echo "MySQL and Redis probes passed"
+            return 0
+        fi
+        if (( SECONDS >= deadline )); then break; fi
+        sleep 2
     done
-    echo "MySQL did not become ready" >&2
+    echo "Service probes timed out (mysql=$mysql redis=$redis). Check fleet inspect and retry fleet up." >&2
+    "$SAIL" ps -a --format '{{.Service}} {{.State}} {{.Health}}' >&2 || :
     return 1
 }
 infra() {

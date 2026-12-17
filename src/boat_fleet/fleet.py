@@ -18,10 +18,9 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import __version__
+from . import __version__, jobs, onboard, publish, recovery
 from . import bundle as src
 from . import provider as b
-from . import onboard, recovery
 
 BASE = Path(__file__).resolve().parent
 PROJECTS = Path.home() / ".config/t3-boat/projects.json"
@@ -998,6 +997,7 @@ def doctor():
 
 
 def stop_task(obj):
+    jobs.require_idle(obj)
     if obj.get("anchor") and b.state(obj) in b.RUNNING:
         repo = project(obj["project"])["repo"]
         try:
@@ -1033,6 +1033,8 @@ def shutdown(obj):
 def task(a):
     obj = b.get(a.name, "task")
     cmd = a.cmd
+    if cmd in ("tools", "sync", "link"):
+        jobs.require_idle(obj)
     if cmd == "stop":
         return stop_task(obj)
     if cmd == "resume":
@@ -1079,6 +1081,13 @@ def task(a):
         raise ValueError("Choose a Monitor task")
     if cmd in ("android", "install", "frontend", "verify", "infra", "cache-test"):
         activate(obj, TTL, warm_running=False)
+    if cmd == "infra":
+        obj["needs_warm"] = True
+        b.save(obj)
+        runtime(obj, cmd)
+        obj.pop("needs_warm")
+        b.save(obj)
+        return
     return runtime(obj, cmd)
 
 
@@ -1169,6 +1178,16 @@ def current_project():
     raise ValueError("No project is registered for this checkout. See fleet projects.")
 
 
+def bound_task(name, cfg, root, key):
+    session = session_key(cfg, root)
+    if not session or not b.record(key).is_file():
+        raise ValueError("No remote workspace in this thread. Start with fleet up.")
+    obj = b.get(key, "task")
+    if obj["project"] != name or obj.get("session") != session or obj["name"] != key:
+        raise ValueError("Unexpected workspace binding")
+    return obj
+
+
 def here(a):
     if a.cmd == "preview" and a.name:
         obj = b.get(a.name, "task")
@@ -1198,6 +1217,14 @@ def here(a):
         return
     if a.cmd == "once":
         key = f"once-{name[:25]}-{secrets.token_hex(7)}"
+    if a.cmd in ("inspect", "logs", "wait"):
+        return jobs.observe(bound_task(name, cfg, root, key), a)
+    if a.cmd in ("publish", "pr"):
+        with b.lock("task-" + key):
+            obj = bound_task(name, cfg, root, key)
+            if not a.dry_run and obj.get("state") != "stopped":
+                jobs.require_idle(obj)
+            return publish.run(a, cfg, obj)
     if a.cmd == "preview":
         if cfg["profile"] not in ("monitor", "android") and cfg.get("app") != "dnd":
             raise ValueError("Use fleet forward with the project port")
@@ -1259,10 +1286,15 @@ def here(a):
             if not 60 <= a.ttl <= 7200:
                 raise ValueError("Time limit must be 60 through 7200 seconds")
             once = a.cmd == "once"
+            detach = getattr(a, "detach", False)
+            if detach and not session_key(cfg, root):
+                raise ValueError("Detached jobs require a remote thread workspace")
             with contextlib.redirect_stdout(sys.stderr):
                 obj = checkout_up(
                     name, cfg, root, key, ttl=a.ttl, warm_running=False, disposable=once
                 )
+            if detach:
+                return jobs.start(obj, args, a.ttl, runtime)
             try:
                 return runtime(obj, "exec", *args, timeout=a.ttl - 30)
             finally:
@@ -1312,7 +1344,9 @@ def activate(obj, ttl=TTL, warm_running=True):
     if state in ("stopping", "archiving"):
         b.wait_stopped(obj)
         state = "stopped"
+    jobs.require_idle(obj, state)
     if state in ("stopped", "archived"):
+        obj["needs_warm"] = True
         b.resume(obj, ttl)
     elif state in b.RUNNING:
         b.extend(obj, ttl)
@@ -1324,9 +1358,11 @@ def activate(obj, ttl=TTL, warm_running=True):
     if data is not None:
         send_patch(obj, data)
     recovery.anchor(obj)
-    if warm_running or state not in b.RUNNING or not obj.get("initialized"):
+    if warm_running or obj.get("needs_warm") or not obj.get("initialized"):
+        obj["needs_warm"] = True
+        b.save(obj)
         runtime(obj, "warm")
-    if not obj.get("initialized"):
+        obj.pop("needs_warm")
         obj["initialized"] = True
         b.save(obj)
 
@@ -1515,6 +1551,12 @@ def main():
         if cmd in ("exec", "once"):
             ttl(q, None)
             q.add_argument("args", nargs=argparse.REMAINDER)
+        if cmd == "exec":
+            q.add_argument(
+                "--detach",
+                action="store_true",
+                help="Start a background command in this remote thread",
+            )
         if cmd == "up":
             q.add_argument("--ref", help="Committed base for a new remote workspace")
             q.add_argument(
@@ -1536,6 +1578,25 @@ def main():
                 type=int,
                 help="Web preview loopback port (default: first free from 8181)",
             )
+    subs.add_parser(
+        "inspect",
+        help="Read live VM resources, service health and tracked changes without starting or renewing",
+    )
+    for cmd, desc in (
+        ("logs", "Show the latest background job and its recent output"),
+        ("wait", "Wait for the latest background job and return its exit status"),
+    ):
+        q = subs.add_parser(cmd, help=desc)
+        q.add_argument(
+            "--lines", type=int, default=50, help="Lines per stream, 1 through 1000"
+        )
+        if cmd == "wait":
+            q.add_argument(
+                "--timeout",
+                type=int,
+                default=300,
+                help="Local wait in seconds, 0 through 7200. Never cancels the job.",
+            )
     q = subs.add_parser("write", help="Write stdin to a remote file")
     q.add_argument("--new", action="store_true", help="Require a new destination")
     q.add_argument("path")
@@ -1554,6 +1615,31 @@ def main():
         "--branch", help="New local branch, default fleet/<task> or last saved branch"
     )
     q.add_argument("-m", "--message", required=True)
+    for cmd, desc in (
+        ("publish", "Push and verify the last saved branch without checking it out"),
+        ("pr", "Publish a saved branch and open or reuse its GitHub PR"),
+    ):
+        q = subs.add_parser(cmd, help=desc)
+        q.add_argument(
+            "--dry-run",
+            action="store_true",
+            help="Local validation only, no network or changes",
+        )
+        if cmd == "pr":
+            q.add_argument("--title", help="Default: saved commit subject")
+            q.add_argument(
+                "--body-file", help="Reviewed Markdown file on the host, or - for stdin"
+            )
+            q.add_argument(
+                "--issue",
+                help="Apply a GH-123 or BIG-123 title prefix and closing line",
+            )
+            q.add_argument(
+                "--base", help="Target branch, defaults to the registered origin branch"
+            )
+            q.add_argument(
+                "--draft", action="store_true", help="Open a new PR as a draft"
+            )
     subs.add_parser("checkpoint", help="Back up changes to a private local Git ref")
     q = subs.add_parser(
         "recover", help="Restore a local checkpoint to a new branch without compute"
@@ -1673,6 +1759,10 @@ def main():
             q.add_argument("path")
             q.add_argument("dest")
     a = p.parse_args()
+    if a.cmd in ("logs", "wait") and not 1 <= a.lines <= 1000:
+        p.error("--lines must be between 1 and 1000")
+    if a.cmd == "wait" and not 0 <= a.timeout <= 7200:
+        p.error("--timeout must be between 0 and 7200")
     if a.cmd == "install-skill":
         return onboard.install_skill(a)
     if a.cmd in ("trust", "init"):
@@ -1689,6 +1779,11 @@ def main():
         "exec",
         "once",
         "context",
+        "inspect",
+        "logs",
+        "wait",
+        "publish",
+        "pr",
         "write",
         "apply",
         "diff",

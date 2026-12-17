@@ -8,9 +8,17 @@ Run `fleet doctor` and `fleet ls` before diagnosing missing compute. A stopped d
 
 Use `fleet cache-test NAME` to reinstall in a disposable directory from saved caches. `fleet usage NAME` measures the running VM. `fleet disk --worktrees --docker` measures local storage. `fleet gc` is a dry run. Only an explicit `fleet gc --apply` stops tasks whose mirrored checkout disappeared. Never prune unrelated checkouts or Docker volumes.
 
+## Sessions and jobs
+
+`fleet here` prints the current task name. For a deliberately disposable check against the committed base use `fleet once -- COMMAND`. It does not include remote edits. Use `fleet exec` for work in progress. An explicit `fleet up --fresh` preserves the old stopped record but creates a new binding. Save first.
+
+A detached check runs inside the current workspace with a timeout 30 seconds shorter than its requested lease. To check progress, let it write to stdout and stderr. If a tool writes its own results file, keep that file in the VM and inspect it once the command exits. The latest job is identified by process ID and start time. A missing result or identity mismatch cannot establish success. When a launch is ambiguous do not rerun until the VM has stopped or the bounded timeout has passed. Foreground work uses the task lock. `fleet inspect` can still show service status, free resources and the VM's tracked changes.
+
 ## Sail and previews
 
-The Sail profile runs `./vendor/bin/sail` in the remote project. `fleet verify NAME` checks the toolchain in an isolated container. Run the project tests separately. `fleet infra NAME` switches a dedicated task to MySQL and Redis. Use a fresh SQLite task to go back. The faster variant mounts a read-only toolchain under /usr. Choose `fleet up --standard` for system changes on a new task. `fleet preview` also supports the Vite plus Laravel server recipe. For other apps use `fleet forward NAME PORT` with the correct private project service.
+`fleet preview` opens a foreground private tunnel. Use its printed URL. `fleet link "$(fleet here)"` optionally links a running VM to T3 with approval-required access. Remote providers need a separate login. Ctrl+C closes the tunnel. Stop compute separately.
+
+The Sail profile runs `./vendor/bin/sail` in the remote project. `fleet verify NAME` checks the toolchain in an isolated container. Run the project tests separately. `fleet infra NAME` switches a dedicated task to MySQL and Redis. If the switch fails, inspect services and resolve the cause before retrying `fleet infra NAME`. A successful `fleet up` checks service readiness only. It cannot finish an interrupted MySQL setup. Use a fresh SQLite task to go back. The faster variant mounts a read-only toolchain under /usr. Choose `fleet up --standard` for system changes on a new task. `fleet preview` also supports the Vite plus Laravel server recipe. For other apps use `fleet forward NAME PORT` with the correct private project service.
 
 ## Android
 

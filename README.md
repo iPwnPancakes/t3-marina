@@ -7,7 +7,7 @@ Fleet gives each T3 Code thread an isolated [Boat](https://boat.dev/) developmen
 Use Python 3.11+, Bash, Git, [uv](https://docs.astral.sh/uv/), the [Boat CLI](https://docs.boat.dev/ai-tools) in `~/.local/bin`, and Git access to this private repository. Authenticate Git on the host first. For a private Composer archive, also authenticate GitHub CLI. Set a Git author name and email in each repository that needs branch commits.
 
 ```sh
-uv tool install 'git+https://github.com/iPwnPancakes/fleet.git@v0.1.0'
+uv tool install 'git+https://github.com/iPwnPancakes/fleet.git@v0.2.0'
 boat login
 fleet install-skill --route
 fleet doctor
@@ -73,6 +73,21 @@ fleet down
 
 Use `fleet apply < change.diff` for a standard text Git patch and `fleet write path` for complete file contents. Use `fleet exec -- bash -euc '...'` to place shell redirects and pipelines inside the VM. The first command can create a missing template. Ordinary commands resume and renew the same VM. A new session pins the selected local commit or remote-tracking ref, without sending uncommitted host edits. Fetch the desired ref on the host before starting if it needs updating. `fleet once -- COMMAND` runs against a fresh disposable copy of the configured base. It does not include current remote edits.
 
+### Long checks
+
+```sh
+fleet exec --detach --ttl 3600 -- ./vendor/bin/sail test tests/Feature/ExampleTest.php
+fleet inspect
+fleet logs --lines 40
+fleet wait --timeout 300
+```
+
+Pick a command appropriate to the project. `fleet inspect` reads live resources and service state without waiting on the normal command lock. Its file list is relative to the VM's Git baseline. Use `fleet diff` after verification for the saved-branch comparison. Inspection, logs and waiting do not resume a stopped VM or renew its lease.
+
+One background command can run per remote thread. Fleet blocks edits, saves, publishing and shutdown while a job is running. Publication dry runs still work offline. Other threads remain independent. The remote command gets a bounded timeout 30 seconds shorter than the lease. `fleet logs` reads the latest job's output. `fleet wait` returns the remote exit status, or reports a local timeout without cancelling the job. Wait again as needed. Output is limited to recent lines per stream and can be truncated by Boat. Capture important evidence before shutdown or launching the next check.
+
+The [BigD Monitor skill guidance](skills/boat-fleet/references/monitor.md) covers fresh database catalogs only for that project. A Monitor task with MySQL and Redis active now checks an authenticated query and a Redis ping on startup. Failed startup is retried before the next ordinary workspace command.
+
 ### Save work and publish deliberately
 
 ```sh
@@ -82,7 +97,19 @@ git show feature/example
 fleet down
 ```
 
-Save again with `fleet save -m "Follow-up"`. `fleet diff` compares with the last saved branch tip. Add `--base` to compare with the original commit. When authorized to publish, push the exact local branch from the host, for example `git push origin refs/heads/feature/example:refs/heads/feature/example`. Nothing pushes automatically.
+Save again with `fleet save -m "Follow-up"`. `fleet diff` compares with the last saved branch tip. Add `--base` to compare with the original commit. Nothing pushes automatically. After review, choose the authorized operation on the host. Both commands operate on the last saved branch and work with the VM stopped. Unsaved edits and recovery checkpoints are excluded.
+
+```sh
+fleet publish --dry-run
+fleet publish
+fleet pr --draft --title "Explain the change" --body-file /tmp/reviewed-pr.md
+```
+
+`fleet publish` pushes the exact saved SHA to the matching branch on `origin` with normal push hooks. Fleet checks for a moved branch, an unexpected remote tip and a protected destination. It verifies the remote SHA. Use `fleet publish` again after saving review changes.
+
+`fleet pr` includes the push. Authenticate the GitHub CLI on the host first. Use a github.com origin with a single matching fetch and push URL. The target defaults to the registered `origin/BRANCH`. Use `--base BRANCH` for another target. The title defaults to the saved commit subject. Provide a reviewed Markdown body with `--body-file PATH` or `--body-file -` for stdin. Only drafts in repositories without a PR template can default to the saved commit message. Use `--issue GH-123` for a checked GitHub issue or `--issue BIG-123` for a previously verified legacy reference. This adds the title prefix and closing line. Respect project delivery rules.
+
+A repeated request reuses a matching open PR without rewriting its description or changing draft state. Fleet verifies the repository, branches, SHA and newly created PR contents. It returns the PR URL for the T3 agent to link. When an API response is lost, inspect the open PR before retrying. Use `--dry-run` for local validation without contacting GitHub, running push hooks or starting compute.
 
 Fleet validates changed regular files, executable bits, deletions, binary contents and before-image IDs against the real host commit. It builds a temporary Git index. Filtered files in the host base are preserved. A changed, occupied or checked-out branch is rejected. This uses Git plumbing and bypasses checkout hooks and commit signing. Run required project checks and review the diff before publication. For automatic recovery checkpoints the author is Fleet. Explicit saves use the repository's Git identity or a configured fallback in `~/.config/t3-boat/identity.json` with `name` and `email` fields.
 

@@ -1,27 +1,32 @@
 ---
 name: boat-fleet
-description: Develop, edit, test, or preview in a Fleet-enabled T3 Code project on Boat.dev. Use for implementation in remote projects, parallel sessions, private previews, Android devices, dependency caches, Git recovery, or Fleet diagnostics. Read-only questions do not authorize compute.
+description: Develop, test, preview, recover or publish work in Fleet-enabled T3 Code projects on Boat.dev. Use for remote implementation, parallel sessions, background checks, saved branches, GitHub PRs, Android and cache diagnostics. Read-only questions do not authorize compute.
 ---
 
 # Fleet development
 
-Run `fleet context` in the project root before editing. It reads local configuration only. In a remote T3 thread the host checkout is shared and read-only for application work. The agent, GitHub credentials and delivery tools stay on T3. Every edit and project command belongs in this thread's Boat workspace. Read project instructions and preserve their testing, review, evidence and delivery rules. A Fleet VM provides isolation in place of a local worktree. Never run local setup, `git switch`, `git add`, host edit tools, or another agent just to provision one.
+Run `fleet context` before implementation. For `remote: true`, keep the T3 host checkout read-only. The thread's Boat workspace replaces local worktree creation and service provisioning. Keep GitHub credentials on the host. Read the project's instructions for the pinned revision and preserve its testing, review and delivery requirements.
 
 ## Work in this thread
 
-1. Check `git status --short --branch` and `fleet context`. If required routing or access is missing, stop before editing and diagnose. Never silently use the shared checkout. For investigation use read-only Git commands on the requested ref. Start compute only when needed and authorized.
-2. For a new task, `fleet up` uses the registered committed ref. Use `fleet up --ref REF` for a specified feature commit. Inspect the target and its instructions. Host edits do not travel. Existing sessions keep their original base across restarts. For unrelated work start a different T3 thread. Outside T3 export a unique `FLEET_SESSION`.
-3. Read or run with `fleet exec -- COMMAND ARG...`. For pipelines, redirects, or multiple commands use `fleet exec -- bash -euc '...'` so the shell runs remotely. Follow repo wrappers inside the VM, including `fleet exec -- ./vendor/bin/sail ...` for Sail. No production credentials, user data or real devices.
-4. Pipe a complete file to `fleet write path` or `fleet write --new path`. Pipe a standard unified Git diff with a/ and b/ paths to `fleet apply`. Use quoted heredocs. Commands like `fleet exec -- python3 -c '...'` can make precise edits. Remote Git has a filtered synthetic root. Do not push from it.
-5. Check `fleet status` and `fleet diff`, including new files. Add `--base` for all changes since the pinned commit. Check for generated files, secrets, unintended deletions and stale dependencies. Run the project's required verification. Preserve partial work with `fleet checkpoint` before a long pause.
-6. When authorized to commit, use `fleet save --branch feature/name -m "Message"` once, then `fleet save -m "Message"` for follow-ups. This creates or advances a local branch without switching the shared checkout. Inspect `git show feature/name` on T3. Only when authorized, push that exact branch from the host with `git push origin refs/heads/feature/name:refs/heads/feature/name`. Use project delivery tools for an authorized PR. Do not force-push.
-7. Finish with `fleet down` unless the user is using the VM. It backs up changed files to a local Git ref before stopping a live remote task. Confirm `fleet ls` and report the branch or checkpoint. Automatic expiry cannot checkpoint work. Use `fleet recover new-branch` in the same thread to restore a checkpoint without starting compute. If checkpointing fails, the disk is kept. Resume promptly, resolve the cause and verify the save.
+1. Check `git status --short --branch` and `fleet context`. If Fleet fails, diagnose it without editing the shared checkout. For investigations use read-only Git commands on the requested ref. Leave unregistered projects and existing isolated worktrees on their normal workflow.
+2. For a new task, check the intended base on the host. `fleet up` uses the registered committed ref. Use `fleet up --ref REF` for a specified feature commit. Host edits stay local. A resumed thread keeps its original base. Start unrelated tasks in different threads. Outside T3 choose a unique `FLEET_SESSION`.
+3. Run commands with `fleet exec -- COMMAND ARG...`. For pipelines and redirects use `fleet exec -- bash -euc '...'`. Follow project wrappers inside the VM, including `fleet exec -- ./vendor/bin/sail ...` for Sail. Keep secrets, production credentials and user data out of the VM.
+4. **BigD Monitor only** with profile `monitor` — read [Monitor setup](references/monitor.md) before database-backed tests, benchmarks or delivery. Prepare the unit and report catalogs on a fresh database. Switching to MySQL creates a separate database.
+5. Pipe complete contents to `fleet write path` or `fleet write --new path`. Pipe plain unified diffs to `fleet apply`. Use quoted heredocs. Make precise edits inside `fleet exec`. The VM's Git history is synthetic. Never push from it.
+6. Review `fleet status` and `fleet diff`, including new files. Add `--base` for the full task. Run project checks. Use `fleet checkpoint` before a long pause. Automatic expiry cannot checkpoint.
 
-## Operations
+## Long checks and diagnostics
 
-- `fleet doctor` shows budget and template freshness. `fleet here` prints the task name. A command renews its lease. Use `fleet exec --ttl 5400 -- COMMAND` for a long test. Never change billing, copy authentication into a VM, or bypass a blocked start.
-- `fleet once -- COMMAND` uses a disposable fork of the committed base in a remote project. Use `fleet exec` to test in-progress changes. `fleet up --fresh` replaces a stopped binding and keeps its prior record. Save first.
-- `fleet preview` is a foreground private tunnel. Use its printed URL. `fleet link "$(fleet here)"` optionally links a running VM to T3 with approval-required access. Remote providers need their own login. Ctrl+C closes a foreground connection. Stop compute separately.
-- Consult [runtime guidance](references/runtime.md) for cold starts, disk and cache checks, Sail infrastructure, Android devices and recovery.
+Use `fleet exec --detach --ttl 5400 -- COMMAND` for a long test. Check `fleet logs --lines 40`, then `fleet wait --timeout 300` for the exit status. A local wait timeout leaves the command running. Wait again without starting a duplicate. Capture evidence before another job or shutdown. Keep one job per workspace. Check the result before changing files, saving, publishing or stopping.
 
-The package and project setup live at [iPwnPancakes/fleet](https://github.com/iPwnPancakes/fleet).
+`fleet inspect` shows VM resources, services and tracked changes even while an ordinary command holds the task lock. Inspection, logs and waiting never start or renew compute. If startup fails, inspect the services and retry `fleet up` once after resolving the cause. Check `fleet doctor` for limits. Never change billing or bypass blocked starts.
+
+## Save and deliver
+
+- When authorized to commit, use `fleet save --branch feature/name -m "Message"`, then `fleet save -m "Follow-up"`. Inspect `git show feature/name` on T3. Verify that the saved tree matches the intended change before publishing.
+- With push authorization, `fleet publish` pushes only this thread's saved commit and verifies the remote SHA. With PR authorization, `fleet pr --body-file /path/to/reviewed.md` also publishes the saved branch. Use `--draft`, `--base`, `--issue` and `--title` as appropriate. Both commands support `--dry-run` and work after shutdown. Never force-push.
+- Follow the project's issue, PR template, evidence and review rules and the host's required PR tools. For an authorized Fleet PR, pass the reviewed Markdown from the host. Repeating the command reuses a matching open PR. Immediately link the returned URL to the T3 thread with `link_pull_request`. Use the host PR tools to verify and handle updates. A saved branch normally has no local checkout.
+- Finish with `fleet down` unless the user is using the VM. It checkpoints live changes before stopping. Confirm `fleet ls` and report the branch or checkpoint. If a checkpoint fails, the disk is kept. Resolve the cause before expiry. Use `fleet recover new-branch` for an existing checkpoint without starting compute.
+
+See [runtime guidance](references/runtime.md) for caches, disposable checks, project previews, device access and recovery. The package is maintained at [iPwnPancakes/fleet](https://github.com/iPwnPancakes/fleet).
