@@ -501,7 +501,8 @@ def fast_version(profile, name=None):
         script = (BASE / "node.sh").read_bytes()
         config = script.split(b"\nmetro_config=(\n", 1)[1].split(b"\n)", 1)[0]
         prime = script.split(b"\nprime_metro() (\n", 1)[1].split(b"\n)", 1)[0]
-        env = local.options(name, {"profile": profile}).get("MARINA_ANDROID_ENV", "")
+        cfg = project(name) if name else {"profile": profile}
+        env = local.options(name, cfg).get("MARINA_ANDROID_ENV", "")
         source = config + b"\0" + prime + b"\0" + env.encode()
     return hashlib.sha256(source).hexdigest()
 
@@ -1232,8 +1233,8 @@ def bound_task(name, cfg, root, key):
 
 def here(a):
     if a.cmd == "guide":
-        name, _, _ = registered_checkout()
-        return local.guide(name, a)
+        name, cfg, _ = registered_checkout()
+        return local.guide(name, cfg, a)
     if a.cmd == "preview" and a.name:
         obj = b.get(a.name, "task")
         cfg = project(obj["project"])
@@ -1253,7 +1254,7 @@ def here(a):
             "task": key,
             "remote": bool(session_key(cfg, root)),
         }
-        guide = local.local_path(name, "AGENTS.md")
+        guide = local.local_path(name, "AGENTS.md", cfg)
         if guide.exists():
             values["guide"] = str(guide)
         if b.record(key).exists():
@@ -1545,10 +1546,13 @@ def main():
         help="Add guidance for registered remote projects to user instructions",
     )
     for action, description in (
-        ("init", "Set up this repository and opt in this host"),
+        (
+            "init",
+            "Create personal .marina settings, ignore them in Git and register this checkout",
+        ),
         ("trust", "Opt this host into an existing marina.toml"),
     ):
-        q = subs.add_parser(action, help=description)
+        q = subs.add_parser(action, help=description, description=description + ".")
         q.add_argument(
             "--dry-run", action="store_true", help="Show changes without enabling"
         )
@@ -1566,15 +1570,20 @@ def main():
             q.add_argument("--recipe", choices=onboard.RECIPES)
             q.add_argument("--composer-dir")
             ttl(q, None)
+            q.add_argument(
+                "--portable",
+                action="store_true",
+                help="Also generate shared manifest, agent instructions, skill and T3 actions",
+            )
             group = q.add_mutually_exclusive_group()
             group.add_argument(
                 "--host-only",
                 action="store_true",
-                help="Keep this setup entirely in the local registry",
+                help="Use host settings without writing to the repository",
             )
             group.add_argument(
                 "--branch",
-                help="Prepare the project files on a new local branch without checkout",
+                help="Propose the ignore rule and any requested shared files on a new local branch",
             )
     for cmd, description in [
         ("doctor", "Check access, budget and cache freshness"),

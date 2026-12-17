@@ -3,16 +3,66 @@
 import hashlib
 import json
 import re
+import subprocess
 import tomllib
 from pathlib import Path
 
-from . import bundle, provider
+from . import bundle, provider, recovery
 
 ROOT = Path.home() / ".config/t3-marina/projects"
+PERSONAL_FILES = ("AGENTS.md", "runtime.toml")
 
 
-def local_path(name, filename):
-    path = ROOT / provider.safe_name(name) / filename
+def check_checkout(root, *, require_ignored=True):
+    """Never use committed or redirected project files as a developer's settings."""
+    folder = root / ".marina"
+    if (
+        folder.is_symlink()
+        or folder.resolve() != folder
+        or (folder.exists() and not folder.is_dir())
+    ):
+        raise ValueError(f"Expected a private directory at {folder}")
+    # Include paths staged for deletion as well as anything in the current index.
+    if recovery.git(root, "ls-files", "--with-tree=HEAD", "-z", "--", ".marina"):
+        raise ValueError(
+            "Git tracks .marina files. Review them before using personal settings."
+        )
+    if require_ignored:
+        # check-ignore refuses Git's literal pathspec mode. Use a fixed path and
+        # a clean environment so an inherited alternate index cannot bypass it.
+        paths = [".marina/", *(".marina/" + name for name in PERSONAL_FILES)]
+        check = subprocess.run(
+            [
+                "git",
+                "-C",
+                root,
+                "-c",
+                "core.fsmonitor=false",
+                "check-ignore",
+                "--no-index",
+                "--",
+                *paths,
+            ],
+            env=provider.ENV,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if check.returncode or check.stdout.splitlines() != paths:
+            raise ValueError(
+                "Git must ignore /.marina/ before use. Run marina init to restore the rule."
+            )
+    return folder
+
+
+def local_path(name, filename, cfg=None):
+    # Only a local registration can opt in. Never resolve relative to the
+    # caller's branch, linked worktree, or a directory named by the manifest.
+    if cfg and cfg.get("checkout_settings"):
+        directory = check_checkout(Path(cfg["repo"]))
+    else:
+        directory = ROOT / provider.safe_name(name)
+    path = directory / filename
     if (
         path.is_symlink()
         or path.resolve() != path
@@ -22,8 +72,8 @@ def local_path(name, filename):
     return path
 
 
-def guide(name, args):
-    path = local_path(name, "AGENTS.md")
+def guide(name, cfg, args):
+    path = local_path(name, "AGENTS.md", cfg)
     if args.init:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         if not path.exists():
@@ -100,20 +150,38 @@ def assignments(values, profile):
     return "\n".join(result)
 
 
+def runtime_kind(cfg):
+    return "server" if cfg.get("recipe") == "server" else cfg["profile"]
+
+
+def initial_runtime(cfg):
+    kind = runtime_kind(cfg)
+    text = "# Personal development settings. Keep credentials out of this file.\n"
+    if kind in FIELDS:
+        text += f"[{kind}]\n"
+    return text.encode()
+
+
 def options(name, cfg):
     """Only return the selected profile's validated runtime parameters."""
-    kind = "server" if cfg.get("recipe") == "server" else cfg["profile"]
+    path = local_path(name, "runtime.toml", cfg) if name else None
+    if path is None or not path.exists():
+        return parse_options(cfg, path, b"")
+    with path.open("rb") as runtime:
+        return parse_options(cfg, path, runtime.read(16385))
+
+
+def parse_options(cfg, path, data):
+    kind = runtime_kind(cfg)
     result = {"MARINA_SERVER": "1"} if kind == "server" else {}
-    if not name:
-        return result
-    path = local_path(name, "runtime.toml")
-    if not path.exists():
-        return result
-    if path.stat().st_size > 16384:
+    if len(data) > 16384:
         raise ValueError(f"Runtime configuration too large at {path}")
-    data = path.read_bytes()
+    if not data:
+        return result
     bundle.check_bytes("local runtime settings", data)
     config = tomllib.loads(data.decode())
+    if not config:
+        return result
     if (
         kind not in FIELDS
         or set(config) != {kind}

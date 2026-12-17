@@ -25,6 +25,7 @@ class ProjectSettings(unittest.TestCase):
         self.commit()
         self.sail = {"profile": "sail", "repo": self.repo}
         self.android = {"profile": "android", "repo": self.repo}
+        self.enterContext(patch.object(cli, "project", return_value=self.android))
         self.server = {"profile": "node", "recipe": "server", "repo": self.repo}
 
     def git(self, *args):
@@ -46,6 +47,25 @@ class ProjectSettings(unittest.TestCase):
 
     def digest(self, cfg):
         return cli.fingerprint(cfg, "HEAD", "example")
+
+    def test_empty_initial_runtime_preserves_defaults_and_template_for_every_profile(
+        self,
+    ):
+        for cfg in (
+            self.sail,
+            self.android,
+            self.server,
+            {"profile": "node", "repo": self.repo},
+            {"profile": "shell", "repo": self.repo},
+        ):
+            with self.subTest(profile=cfg["profile"], recipe=cfg.get("recipe")):
+                self.settings.unlink(missing_ok=True)
+                digest = self.digest(cfg)
+                expected = local.options("example", cfg)
+                for data in (b"", local.initial_runtime(cfg)):
+                    self.settings.write_bytes(data)
+                    self.assertEqual(expected, local.options("example", cfg))
+                    self.assertEqual(self.digest(cfg), digest)
 
     def test_guidance_never_changes_template_or_reaches_vm_arguments(self):
         self.settings.write_text(

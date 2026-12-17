@@ -1,6 +1,7 @@
-"""Opt in a trusted host and generate portable, declarative project settings."""
+"""Register a trusted checkout and set up personal or shared project files."""
 
 import base64
+import contextlib
 import hashlib
 import json
 import os
@@ -11,7 +12,7 @@ import tempfile
 import tomllib
 from pathlib import Path
 
-from . import bundle, provider, recovery
+from . import bundle, local, provider, recovery
 
 ROOT = Path(__file__).resolve().parent
 SKILL = ROOT / "skill"
@@ -276,6 +277,45 @@ def scripts(cfg):
     return result
 
 
+def ignore_changes(read):
+    old = read(".gitignore")
+    data = old or b""
+    # Respect equivalent rules. A later negation can expose the folder again.
+    for line in reversed(data.splitlines()):
+        if line.startswith(b"!"):
+            break
+        if line.rstrip(b" ") in (b"/.marina/", b".marina/", b"/.marina", b".marina"):
+            return {}
+    newline = b"\r\n" if b"\r\n" in data else b"\n"
+    if data and not data.endswith(b"\n"):
+        data += newline
+    return {".gitignore": (old, data + b"/.marina/" + newline)}
+
+
+def personal_files(root, name, cfg, migrate):
+    """Preflight personal files separately. They must never enter a setup commit."""
+    local.check_checkout(root, require_ignored=False)
+    changes = {}
+    for filename in local.PERSONAL_FILES:
+        path = ".marina/" + filename
+        data = safe_read(root, path)
+        if data is None:
+            if migrate:
+                data = safe_read(local.ROOT, f"{name}/{filename}")
+            if data is None:
+                data = (
+                    f"# {name} development\n".encode()
+                    if filename == "AGENTS.md"
+                    else local.initial_runtime(cfg)
+                )
+            changes[path] = None, data
+        if filename == "runtime.toml":
+            local.parse_options(cfg, root / path, data)
+        else:
+            data.decode()
+    return changes
+
+
 def project_files(read, values, cfg):
     changes = {}
 
@@ -406,11 +446,108 @@ def defaults(root, args, existing):
     return result
 
 
+def shared_changes(read, values, cfg, portable):
+    changes = ignore_changes(read)
+    if portable:
+        changes.update(project_files(read, values, cfg))
+    return changes
+
+
+def setup_branch(root, args, values, cfg):
+    """Prepare only shared changes, reading the base commit instead of host files."""
+    base = bundle.resolve(root, cfg["ref"])
+    entries = recovery.entries(root, base)
+    if any(p == ".marina" or p.startswith(".marina/") for p in entries):
+        raise ValueError("Git tracks .marina files on the setup branch base")
+
+    def read(path):
+        if path not in entries:
+            return None
+        mode, oid = entries[path]
+        if mode not in recovery.REGULAR:
+            raise ValueError("Refusing to replace " + path)
+        return recovery.git(root, "cat-file", "blob", oid)
+
+    changes = shared_changes(read, values, cfg, args.portable)
+    if not changes:
+        print("Shared files already up to date. Checkout unchanged.")
+        return
+    for path in changes:
+        print("  " + path)
+    ref = recovery.branch_ref(root, args.branch)
+    if args.dry_run:
+        return
+    desired = proposed_tree(root, base, entries, changes)
+    previous = recovery.oid_of(root, ref)
+    if previous != recovery.ZERO:
+        if recovery.tree_of(root, previous) != desired:
+            raise ValueError("Setup branch already exists and differs")
+        print("Already prepared " + ref)
+        return
+    commit = recovery.commit(
+        root, desired, base, "Configure remote development with Marina"
+    )
+    recovery.update(root, ref, commit, recovery.ZERO)
+    print(f"Created local {args.branch} {commit[:12]}. Checkout unchanged.")
+
+
+def setup_checkout(root, args, name, values, cfg, migrate):
+    changes = shared_changes(
+        lambda path: safe_read(root, path), values, cfg, args.portable
+    )
+    personal = personal_files(root, name, cfg, migrate)
+    for path in (*changes, *personal):
+        print("  " + path)
+    if args.dry_run:
+        return
+    write_files(root, changes)
+    # Verify the rule with Git before writing any private bytes.
+    directory = local.check_checkout(root)
+    directory.mkdir(mode=0o700, exist_ok=True)
+    write_files(root, personal)
+
+
+def registration(root, args, existing):
+    if existing and args.cmd == "init" and not args.portable:
+        # Moving personal files must not adopt a newly checked-out manifest
+        # or discard host-approved provisioning that cannot be exported.
+        name, approved = existing
+        provider.safe_name(name)
+        recovery.valid_oid(bundle.resolve(root, approved["ref"]))
+        cfg = {**approved, "repo": str(root), "remote": True}
+        cfg.setdefault("ttl", provider.DEFAULT_TTL)
+        return name, cfg, None
+
+    file = safe_read(root, "marina.toml")
+    if file is None:
+        file = safe_read(root, "fleet.toml")
+    if args.cmd == "trust" and file is None:
+        raise ValueError("Missing marina.toml. Use marina init.")
+    values = (
+        tomllib.loads(file.decode())
+        if file is not None
+        else defaults(root, args, existing)
+    )
+    name, cfg = validate(values, root)
+    if (
+        existing
+        and args.cmd == "init"
+        and file is not None
+        and manifest(*existing) != manifest(name, cfg)
+    ):
+        raise ValueError(
+            "Shared settings differ. Review the manifest before running marina trust."
+        )
+    return name, cfg, values
+
+
 def configure(args, registry):
+    if args.cmd == "init" and args.host_only and args.portable:
+        raise ValueError("Choose either --host-only or --portable")
     root = Path(
         bundle.git(".", "rev-parse", "--show-toplevel").decode().strip()
     ).resolve()
-    with provider.lock("projects"):
+    with contextlib.nullcontext() if args.dry_run else provider.lock("projects"):
         registered = json.loads(registry.read_text()) if registry.exists() else {}
         existing = next(
             (
@@ -420,17 +557,9 @@ def configure(args, registry):
             ),
             None,
         )
-        file = safe_read(root, "marina.toml")
-        if file is None:
-            file = safe_read(root, "fleet.toml")
-        if args.cmd == "trust" and file is None:
-            raise ValueError("Missing marina.toml. Use marina init.")
-        values = (
-            tomllib.loads(file.decode())
-            if file is not None
-            else defaults(root, args, existing)
-        )
+        name, cfg, values = registration(root, args, existing)
         if args.cmd == "init":
+            settings = {**cfg, "project": name}
             for field, arg in (
                 ("project", "name"),
                 ("profile", "profile"),
@@ -439,21 +568,25 @@ def configure(args, registry):
                 ("composer_dir", "composer_dir"),
                 ("ttl", "ttl"),
             ):
-                if getattr(args, arg) is not None and values.get(field) != getattr(
+                if getattr(args, arg) is not None and settings.get(field) != getattr(
                     args, arg
                 ):
                     raise ValueError(
                         f"{field} differs from the existing project. Review the manifest first."
                     )
-        name, cfg = validate(values, root)
         if (
             name in registered and Path(registered[name]["repo"]).resolve() != root
         ) or (existing and existing[0] != name):
             raise ValueError(
                 "This project name or repository is already registered differently"
             )
-        if existing and existing[1].get("private_packages"):
-            cfg["private_packages"] = existing[1]["private_packages"]
+        previous_cfg = existing[1] if existing else {}
+        if args.cmd == "init" and args.host_only:
+            cfg.pop("checkout_settings", None)
+        elif previous_cfg.get("checkout_settings"):
+            cfg["checkout_settings"] = True
+        if previous_cfg.get("private_packages"):
+            cfg["private_packages"] = previous_cfg["private_packages"]
         for pair in args.private_package:
             package, sep, repository = pair.partition("=")
             if not sep or any(
@@ -464,42 +597,17 @@ def configure(args, registry):
             cfg.setdefault("private_packages", {})[package] = repository
         if args.cmd == "init" and not args.host_only:
             if args.branch:
-                base = bundle.resolve(root, cfg["ref"])
-                entries = recovery.entries(root, base)
-
-                def read(path):
-                    if path not in entries:
-                        return None
-                    mode, oid = entries[path]
-                    if mode not in recovery.REGULAR:
-                        raise ValueError("Refusing to replace " + path)
-                    return recovery.git(root, "cat-file", "blob", oid)
+                setup_branch(root, args, values, cfg)
             else:
-
-                def read(path):
-                    return safe_read(root, path)
-
-            changes = project_files(read, values, cfg)
-            for path in changes:
-                print("  " + path)
-            if args.branch and changes and not args.dry_run:
-                ref = recovery.branch_ref(root, args.branch)
-                desired = proposed_tree(root, base, entries, changes)
-                previous = recovery.oid_of(root, ref)
-                if previous != recovery.ZERO:
-                    if recovery.tree_of(root, previous) != desired:
-                        raise ValueError("Setup branch already exists and differs")
-                    print("Already prepared " + ref)
-                else:
-                    commit = recovery.commit(
-                        root, desired, base, "Configure remote development with Marina"
-                    )
-                    recovery.update(root, ref, commit, recovery.ZERO)
-                    print(
-                        f"Created local {args.branch} {commit[:12]}. Checkout unchanged."
-                    )
-            elif not args.dry_run:
-                write_files(root, changes)
+                migrate = existing is not None and not cfg.get("checkout_settings")
+                setup_checkout(root, args, name, values, cfg, migrate)
+                cfg["checkout_settings"] = True
+        if cfg.get("checkout_settings"):
+            print("Personal settings in .marina/ (ignored by Git).")
+        elif args.cmd == "init" and args.branch:
+            print(
+                "Run marina init in the main checkout to enable personal .marina/ settings."
+            )
         if args.dry_run:
             print(f"Dry run for {name} on {cfg['ref']}. No files or refs changed.")
             return
