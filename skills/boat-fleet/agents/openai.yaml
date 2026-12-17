@@ -1,0 +1,4 @@
+interface:
+  display_name: "Boat Fleet"
+  short_description: "Run isolated, cached dev environments on Boat"
+  default_prompt: "Use $boat-fleet to run a project in a warm Boat sandbox from T3."

@@ -1,0 +1,23 @@
+{
+  "$schema": "https://t3.codes/schema/t3.json",
+  "scripts": [
+    {
+      "name": "Boat · Start or resume",
+      "command": "fleet up",
+      "icon": "play",
+      "runOnWorktreeCreate": false
+    },
+    {
+      "name": "Boat · Link T3",
+      "command": "fleet up && fleet link \"$(fleet here)\"",
+      "icon": "configure",
+      "runOnWorktreeCreate": false
+    },
+    {
+      "name": "Boat · Stop",
+      "command": "fleet down",
+      "icon": "configure",
+      "runOnWorktreeCreate": false
+    }
+  ]
+}

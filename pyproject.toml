@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling>=1.26,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "boat-fleet"
+dynamic = ["version"]
+description = "Isolated, cached development environments on Boat for T3 Code"
+requires-python = ">=3.11"
+readme = "README.md"
+dependencies = []
+
+[project.scripts]
+fleet = "boat_fleet.fleet:entrypoint"
+
+[project.urls]
+Repository = "https://github.com/iPwnPancakes/fleet"
+
+[tool.hatch.version]
+path = "src/boat_fleet/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/boat_fleet"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"skills/boat-fleet" = "boat_fleet/skill"
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "skills", "tests", "README.md", "pyproject.toml"]
+
+[tool.ruff]
+target-version = "py311"
