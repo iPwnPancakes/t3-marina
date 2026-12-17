@@ -2,8 +2,8 @@
 # Cache locked PHP packages in the VM. No database, workers or services start.
 set -euo pipefail
 root="$HOME/fleet"
-test "$PWD" = "$root/app" && test -n "$FLEET_COMPOSER_DIR"
-cd "$FLEET_COMPOSER_DIR"
+test "$PWD" = "$root/app" && test -n "$MARINA_COMPOSER_DIR"
+cd "$MARINA_COMPOSER_DIR"
 [[ "$PWD" == "$root/app" || "$PWD" == "$root/app/"* ]]
 test -f composer.json
 if [[ ! -f composer.lock ]]; then
@@ -23,4 +23,4 @@ if [[ -f artisan ]]; then
 fi
 composer install --no-interaction --no-progress --no-scripts --prefer-dist >"$root/composer.log" 2>&1 || { tail -16 "$root/composer.log"; exit 1; }
 test -s vendor/autoload.php && test -s composer.lock
-printf '%s\n' "$FLEET_COMPOSER_DIR" >"$root/composer-dir"
+printf '%s\n' "$MARINA_COMPOSER_DIR" >"$root/composer-dir"

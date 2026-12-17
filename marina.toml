@@ -1,5 +1,5 @@
 version = 1
-project = "fleet"
+project = "t3-marina"
 profile = "shell"
 ref = "origin/main"
 ttl = 1800

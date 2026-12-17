@@ -4,6 +4,9 @@ export PATH="$ROOT/node/bin:$PATH"
 export EXPO_NO_DOTENV=1
 export SENTRY_DISABLE_AUTO_UPLOAD=true
 export ANDROID_AVD_HOME="$ROOT/avd"
+avd_name=Marina
+# Reuse the original AVD on existing Android snapshots.
+if [[ ! -f "$ANDROID_AVD_HOME/Marina.ini" && -f "$ANDROID_AVD_HOME/Fleet.ini" ]]; then avd_name=Fleet; fi
 
 node_install() {
     mkdir -p "$ROOT"/{bin,node} "$CACHE/npm"
@@ -77,8 +80,8 @@ SH
         chmod 755 "$ninja.new"
         mv "$ninja.new" "$ninja"
     fi
-    if [[ ! -f "$ANDROID_AVD_HOME/Fleet.ini" ]]; then
-        echo no | avdmanager create avd -n Fleet -d pixel_6 -k "$system_image"
+    if [[ ! -f "$ANDROID_AVD_HOME/$avd_name.ini" ]]; then
+        echo no | avdmanager create avd -n "$avd_name" -d pixel_6 -k "$system_image"
     fi
 }
 
@@ -111,7 +114,7 @@ warm() {
     [[ $profile != shell ]] || return 0
     test -x "$ROOT/node/bin/node"
     test -d node_modules
-    if [[ $profile == node && -f "$ROOT/dnd-ready" ]]; then
+    if [[ $profile == node && ${MARINA_SERVER:-} == 1 && ${action:-} != prepare ]]; then
         test -s server/vendor/autoload.php && test -s server/database/database.sqlite || { echo "Server backend is missing." >&2; return 1; }
         if [[ ! -e server/.env ]]; then
             local key
@@ -122,7 +125,7 @@ warm() {
     node --version
     if [[ $profile == android ]]; then
         test -s "$ROOT/dev.apk" && test -x "$ANDROID_HOME/emulator/emulator" || { echo "Android cache incomplete" >&2; return 1; }
-        echo 'APK and SDK ready. Use fleet android to boot the device.'
+        echo 'APK and SDK ready. Use marina android to boot the device.'
     fi
 }
 verify() {
@@ -130,7 +133,7 @@ verify() {
     export npm_config_offline=true COREPACK_ENABLE_NETWORK=0
     if [[ $profile == android ]]; then
         emulator -accel-check
-        emulator -list-avds | grep -x Fleet
+        emulator -list-avds | grep -x "$avd_name"
     elif [[ $profile == node ]]; then
         if [[ -f pnpm-lock.yaml ]]; then pnpm --version; else npm --version; fi
     fi
@@ -151,9 +154,11 @@ expo_asset_schema() {
 # Only changes to these values or the priming request affect the transform cache.
 metro_config=(
     "TMPDIR=$CACHE/metro"
-    EXPO_PUBLIC_API_TARGET=local
-    EXPO_PUBLIC_API_BASE_URL_LOCAL=http://127.0.0.1:8181/mobile
+    "MARINA_METRO_ENV=${MARINA_ANDROID_ENV:-}"
 )
+if [[ -n ${MARINA_ANDROID_ENV:-} ]]; then
+    while IFS= read -r entry; do metro_config+=("$entry"); done <<< "$MARINA_ANDROID_ENV"
+fi
 frontend() {
     if [[ $profile != android ]]; then echo 'Use the project-specific run command for this profile.' >&2; return 1; fi
     if curl -fsS --max-time 3 http://127.0.0.1:8081/status 2>/dev/null | grep -q packager-status:running; then
@@ -196,8 +201,13 @@ local_metro() {
     test -s "$ROOT/metro.pid" || return 1
     pid=$(cat "$ROOT/metro.pid")
     [[ $pid =~ ^[1-9][0-9]*$ && $(readlink "/proc/$pid/cwd") == "$APP" ]] &&
-        grep -zFxq 'EXPO_PUBLIC_API_TARGET=local' "/proc/$pid/environ" &&
-        grep -zFxq 'EXPO_PUBLIC_API_BASE_URL_LOCAL=http://127.0.0.1:8181/mobile' "/proc/$pid/environ" &&
+        python3 - "$pid" "${MARINA_ANDROID_ENV:-}" <<'PY' &&
+import pathlib, sys
+env = pathlib.Path("/proc", sys.argv[1], "environ").read_bytes().split(b"\0")
+expected = sys.argv[2].encode()
+if b"MARINA_METRO_ENV=" + expected not in env or not all(line in env for line in expected.splitlines()):
+    sys.exit(1)
+PY
         grep -zFxq 'expo' "/proc/$pid/cmdline"
 }
 prime_metro() (
@@ -224,7 +234,7 @@ android() {
             echo "No X display. Booting headless. Use a linked Android device for interaction." >&2
             display_options=(-no-window)
         fi
-        nohup setsid emulator -avd Fleet -port 5554 -cores 2 -memory 2560 -no-audio -no-snapshot -no-boot-anim -gpu software "${display_options[@]}" </dev/null >"$ROOT/emulator.log" 2>&1 &
+        nohup setsid emulator -avd "$avd_name" -port 5554 -cores 2 -memory 2560 -no-audio -no-snapshot -no-boot-anim -gpu software "${display_options[@]}" </dev/null >"$ROOT/emulator.log" 2>&1 &
     fi
     install_android
 }
@@ -241,24 +251,24 @@ install_android() {
         sleep 1
     done
     if [[ -f "$ROOT/emulator.log" ]]; then tail -20 "$ROOT/emulator.log"; fi
-    echo "Waiting for Android timed out. Open Fleet in T3, then run fleet install NAME." >&2
+    echo "Waiting for Android timed out. Open $avd_name in T3, then run marina install NAME." >&2
     return 1
 }
 
-dnd_frontend() {
+server_frontend() {
     local port=${1:-8181} host=127.0.0.1
     [[ $port =~ ^[1-9][0-9]{3,4}$ ]] && (( port >= 1024 && port <= 65535 )) || return 1
-    if [[ $port != 8181 ]]; then host="fleet-$port.localhost"; fi
+    if [[ $port != 8181 ]]; then host="marina-$port.localhost"; fi
     warm
     sed -i "s|^APP_URL=.*|APP_URL=http://$host:$port|" server/.env
-    if ! curl -fsS --max-time 3 http://127.0.0.1:8000/api/health -o /dev/null 2>/dev/null; then
+    if ! curl -fsS --max-time 3 "http://127.0.0.1:8000${MARINA_SERVER_HEALTH_PATH:-/}" -o /dev/null 2>/dev/null; then
         (cd server && exec nohup setsid php artisan serve --host=127.0.0.1 --port=8000) </dev/null >"$ROOT/api.log" 2>&1 &
     fi
     if ! curl -fsS --max-time 3 http://127.0.0.1:8181/@vite/client -o /dev/null 2>/dev/null; then
         nohup setsid npm run dev -- --host 127.0.0.1 --port 8181 --strictPort </dev/null >"$ROOT/vite.log" 2>&1 &
     fi
     for i in {1..90}; do
-        if curl -fsS --max-time 3 http://127.0.0.1:8181/api/health -o /dev/null 2>/dev/null; then
+        if curl -fsS --max-time 3 "http://127.0.0.1:8181${MARINA_SERVER_HEALTH_PATH:-/}" -o /dev/null 2>/dev/null; then
             echo "Vite frontend and development API ready."
             return
         fi

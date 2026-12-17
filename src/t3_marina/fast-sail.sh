@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Transform only a clean, disposable fork of a verified Monitor template.
+# Transform only a clean, disposable fork of a verified Sail template.
 # Keep the full Sail image on the original base. Boat can then lazily load the
 # toolchain from the snapshot instead of importing a 3 GiB Docker image first.
 set -euo pipefail
@@ -17,11 +17,11 @@ for image_name in "$image" mysql:8.4 redis:alpine; do
     done
     docker image inspect --format '{{.Id}}' "$image_name"
 done
-test -z "$(docker ps -aq --filter label=com.docker.compose.project=fleetmonitor)"
+test -z "$(docker ps -aq --filter label=com.docker.compose.project)"
 test -z "$(docker ps -aq --filter "ancestor=$image")"
 if [[ ! -s cache/infra.tar ]]; then docker image save -o cache/infra.tar mysql:8.4 redis:alpine; fi
 test -s cache/infra.tar
-scratch=$(mktemp -d /var/tmp/fleet-sail-XXXXXXXX)
+scratch=$(mktemp -d /var/tmp/marina-sail-XXXXXXXX)
 cid=$(docker create "$image" true)
 cleanup() {
     if [[ -n "$cid" ]]; then docker rm "$cid" >/dev/null || :; fi

@@ -18,20 +18,21 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import __version__, jobs, onboard, publish, recovery
+from . import __version__, jobs, local, onboard, publish, recovery
 from . import bundle as src
 from . import provider as b
 
 BASE = Path(__file__).resolve().parent
-PROJECTS = Path.home() / ".config/t3-boat/projects.json"
+PROJECTS = Path.home() / ".config/t3-marina/projects.json"
+# Stable VM disk layout. Existing installs, mounts and snapshots use absolute paths.
 REMOTE = "/home/user/fleet"
 TTL = b.DEFAULT_TTL
-PROFILES = ("monitor", "android", "node", "shell")
+PROFILES = onboard.PROFILES
 DOCKER_PINS = {
-    "sail-8.4/app:latest": "FLEET_SAIL_ID",
-    "fleet-sail-8.4:cached": "FLEET_FAST_ID",
-    "mysql:8.4": "FLEET_MYSQL_ID",
-    "redis:alpine": "FLEET_REDIS_ID",
+    "sail-8.4/app:latest": "MARINA_SAIL_ID",
+    "fleet-sail-8.4:cached": "MARINA_FAST_ID",
+    "mysql:8.4": "MARINA_MYSQL_ID",
+    "redis:alpine": "MARINA_REDIS_ID",
 }
 
 
@@ -61,7 +62,7 @@ def projects():
 def project(name):
     items = projects()
     if name not in items:
-        raise ValueError("Unknown project. Use fleet projects or fleet register.")
+        raise ValueError("Unknown project. Use marina projects or marina register.")
     return items[name]
 
 
@@ -148,11 +149,14 @@ def read_image_ids(obj):
 
 
 def runtime(obj, *args, timeout=600, capture=False, detach=False):
+    options = {}
+    if args[0] != "exec" and obj.get("project"):
+        options = local.options(obj["project"], project(obj["project"]))
     if args[0] == "exec":
         args = (
             "exec",
             "env",
-            f"FLEET_CACHE={REMOTE}/cache",
+            f"MARINA_CACHE={REMOTE}/cache",
             f"COMPOSER_CACHE_DIR={REMOTE}/cache/composer",
             *args[1:],
         )
@@ -162,6 +166,7 @@ def runtime(obj, *args, timeout=600, capture=False, detach=False):
             [
                 "env",
                 *image_environment(obj),
+                *(f"{key}={value}" for key, value in options.items()),
                 "bash",
                 REMOTE + "/runtime.sh",
                 *map(str, args),
@@ -174,7 +179,7 @@ def runtime(obj, *args, timeout=600, capture=False, detach=False):
 
 
 def script_names(profile):
-    return ("runtime.sh", "monitor.sh" if profile == "monitor" else "node.sh")
+    return ("runtime.sh", "sail.sh" if profile == "sail" else "node.sh")
 
 
 def tooling_version(profile):
@@ -216,12 +221,12 @@ def pack(name, rev, td):
     count = src.archive(cfg["repo"], rev, td / "source.tar.gz")
     print(f"Source  {count} tracked files at {rev[:12]}", flush=True)
     if (
-        cfg["profile"] == "monitor"
-        or cfg.get("app") == "dnd"
+        cfg["profile"] == "sail"
+        or cfg.get("recipe") == "server"
         or cfg.get("composer_dir")
     ):
         directory = (
-            "server" if cfg.get("app") == "dnd" else cfg.get("composer_dir", ".")
+            "server" if cfg.get("recipe") == "server" else cfg.get("composer_dir", ".")
         )
         lock = src.composer_lock(cfg["repo"], rev, directory)
         if lock is None:
@@ -240,10 +245,27 @@ def pack(name, rev, td):
         print(f"Composer  {count} locked archives, no auth files", flush=True)
 
 
-def fingerprint(cfg, rev):
+def project_patch(name, cfg, repo, rev, target=None):
+    return src.patch(
+        repo,
+        rev,
+        target,
+        composer_dir=cfg.get("composer_dir"),
+        compose_files=local.compose_files(local.options(name, cfg)),
+    )
+
+
+def fingerprint(cfg, rev, name=None):
     profile = cfg["profile"]
     h = hashlib.sha256(src.fingerprint(cfg["repo"], rev).encode())
     h.update(profile.encode())
+    options = local.options(name, cfg)
+    compose = local.compose_files(options)
+    if compose:
+        h.update(src.git(cfg["repo"], "ls-tree", rev, "--", *compose))
+    options.pop("MARINA_SERVER_HEALTH_PATH", None)
+    if options and profile != "android":
+        h.update(local.digest(options))
     if profile == "node" and src.git(
         cfg["repo"], "ls-tree", rev, "--", "pnpm-lock.yaml"
     ):
@@ -251,8 +273,8 @@ def fingerprint(cfg, rev):
         h.update(b"pnpm-policy-cache-in-xdg-v1")
     # The SQLite database is part of a warm template. Reusing an older or
     # newer schema with the same dependency locks would test the wrong app.
-    if profile == "monitor" or cfg.get("app") == "dnd":
-        root = "server/database/" if cfg.get("app") == "dnd" else "database/"
+    if profile == "sail" or cfg.get("recipe") == "server":
+        root = "server/database/" if cfg.get("recipe") == "server" else "database/"
         h.update(
             src.git(
                 cfg["repo"],
@@ -282,10 +304,10 @@ def fingerprint(cfg, rev):
         )
     # The scripts separate preparation from actions taken on a running task.
     # A change to a preview command must not rebuild an APK or the Sail image.
-    for name, marker in zip(
+    for script_name, marker in zip(
         script_names(profile), (b"\nupdate_workspace() {", b"\nwarm() {"), strict=True
     ):
-        contents = (BASE / name).read_bytes()
+        contents = (BASE / script_name).read_bytes()
         h.update(contents.partition(marker)[0])
     return h.hexdigest()
 
@@ -335,14 +357,14 @@ def cache_source(project_name, profile):
 
 def prepare(a):
     cfg = project(a.project)
-    if a.sail_image and (cfg["profile"] != "monitor" or not a.sail_image.is_file()):
+    if a.sail_image and (cfg["profile"] != "sail" or not a.sail_image.is_file()):
         raise ValueError(
-            "--sail-image requires a Monitor project and an existing image archive"
+            "--sail-image requires a Sail project and an existing image archive"
         )
     if a.retry and getattr(a, "cold", False):
         raise ValueError("Choose either --retry or --cold")
     rev = src.resolve(cfg["repo"], a.ref or cfg["ref"])
-    digest = fingerprint(cfg, rev)
+    digest = fingerprint(cfg, rev, a.project)
     slot = template_path(a.project, digest)
     name = b.safe_name(a.name or "base-" + a.project[:30] + "-" + str(int(time.time())))
     with template_lock(a.project, digest):
@@ -375,15 +397,15 @@ def prepare(a):
             name = obj["name"]
             obj["fingerprint"] = digest
         else:
-            obj = dict(
-                name=name,
-                kind="template",
-                project=a.project,
-                rev=rev,
-                profile=cfg["profile"],
-                fingerprint=digest,
-                ready=False,
-            )
+            obj = {
+                "name": name,
+                "kind": "template",
+                "project": a.project,
+                "rev": rev,
+                "profile": cfg["profile"],
+                "fingerprint": digest,
+                "ready": False,
+            }
         with tempfile.TemporaryDirectory() as tmp:
             td = Path(tmp)
             if not a.retry:
@@ -427,7 +449,7 @@ def prepare(a):
                 if cfg.get("setup") or cfg.get("recipe"):
                     script = td / "custom-setup.sh"
                     script.write_bytes(setup_script(cfg))
-                    if fingerprint(cfg, rev) != digest:
+                    if fingerprint(cfg, rev, a.project) != digest:
                         raise ValueError(
                             "Preparation inputs changed. Retry with stable inputs."
                         )
@@ -436,16 +458,21 @@ def prepare(a):
                         obj,
                         "exec",
                         "env",
-                        "FLEET_COMPOSER_DIR=" + cfg.get("composer_dir", ""),
+                        "MARINA_COMPOSER_DIR=" + cfg.get("composer_dir", ""),
+                        *(f"{k}={v}" for k, v in local.options(a.project, cfg).items()),
                         "bash",
                         "-eu",
                         REMOTE + "/custom-setup.sh",
                         timeout=900,
                     )
-                if obj["profile"] == "monitor":
+                if obj["profile"] == "sail":
                     obj["images"] = read_image_ids(obj)
                     runtime(obj, "save-images", timeout=470)
                     obj["archived_images"] = True
+                if fingerprint(cfg, rev, a.project) != digest:
+                    raise ValueError(
+                        "Preparation inputs changed. Retry with stable inputs."
+                    )
                 b.stop(obj)
                 obj["ready"] = True
                 b.save(obj)
@@ -454,7 +481,7 @@ def prepare(a):
             except BaseException:
                 if obj.get("id") and obj.get("state") in ("running", "starting"):
                     print(
-                        f"Stopping incomplete template. Resume preparation with fleet prepare {a.project} --ref {rev} --retry {name}",
+                        f"Stopping incomplete template. Resume preparation with marina prepare {a.project} --ref {rev} --retry {name}",
                         file=sys.stderr,
                     )
                     b.stop(obj)
@@ -466,31 +493,33 @@ def fast_slot(base):
     return original.parent / "fast" / original.name
 
 
-def fast_version(profile):
-    if profile == "monitor":
+def fast_version(profile, name=None):
+    if profile == "sail":
         source = (BASE / "fast-sail.sh").read_bytes()
     else:
         # The listening address and readiness probe do not affect JS transforms.
         script = (BASE / "node.sh").read_bytes()
         config = script.split(b"\nmetro_config=(\n", 1)[1].split(b"\n)", 1)[0]
         prime = script.split(b"\nprime_metro() (\n", 1)[1].split(b"\n)", 1)[0]
-        source = config + b"\0" + prime
+        env = local.options(name, {"profile": profile}).get("MARINA_ANDROID_ENV", "")
+        source = config + b"\0" + prime + b"\0" + env.encode()
     return hashlib.sha256(source).hexdigest()
 
 
 def fast_field(profile):
-    return "fast_sail" if profile == "monitor" else "metro_cache"
+    return "fast_sail" if profile == "sail" else "metro_cache"
 
 
 def optimized(base):
-    if base["profile"] not in ("monitor", "android") or not fast_slot(base).is_file():
+    if base["profile"] not in ("sail", "android") or not fast_slot(base).is_file():
         return None
     obj = json.loads(fast_slot(base).read_text())
     if (
         obj.get("ready")
         and obj.get("state") == "stopped"
         and obj.get("source") == base["id"]
-        and obj.get(fast_field(base["profile"])) == fast_version(base["profile"])
+        and obj.get(fast_field(base["profile"]))
+        == fast_version(base["profile"], base["project"])
         and time.time() - obj["stopped"] < 14 * 86400
     ):
         return obj
@@ -499,10 +528,10 @@ def optimized(base):
 def optimize(a):
     cfg = project(a.project)
     profile = cfg["profile"]
-    if profile not in ("monitor", "android"):
-        raise ValueError("Additional preparation is available for Monitor and Android")
+    if profile not in ("sail", "android"):
+        raise ValueError("Additional preparation is available for Sail and Android")
     rev = src.resolve(cfg["repo"], a.ref or cfg["ref"])
-    digest = fingerprint(cfg, rev)
+    digest = fingerprint(cfg, rev, a.project)
     with template_lock(a.project, digest):
         base = template(a.project, digest, standard=True)
         installed = optimized(base)
@@ -510,17 +539,17 @@ def optimize(a):
             print("Already optimized as", installed["name"])
             return
         name = b.safe_name(a.name or f"fast-{a.project[:30]}-{int(time.time())}")
-        obj = dict(
-            name=name,
-            kind="template",
-            profile=profile,
-            project=a.project,
-            fingerprint=digest,
-            rev=base["rev"],
-            source=base["id"],
-            ready=False,
-        )
-        obj[fast_field(profile)] = fast_version(profile)
+        obj = {
+            "name": name,
+            "kind": "template",
+            "profile": profile,
+            "project": a.project,
+            "fingerprint": digest,
+            "rev": base["rev"],
+            "source": base["id"],
+            "ready": False,
+        }
+        obj[fast_field(profile)] = fast_version(profile, a.project)
         if base.get("images"):
             obj["images"] = base["images"]
         try:
@@ -528,7 +557,7 @@ def optimize(a):
             if obj["id"] == base["id"]:
                 raise RuntimeError("Expected a separate template fork")
             tools(obj)
-            if profile == "monitor":
+            if profile == "sail":
                 runtime(obj, "wait-images", timeout=570)
                 script = REMOTE + "/fast-sail.sh"
                 b.put(obj, BASE / "fast-sail.sh", script)
@@ -559,11 +588,11 @@ def optimize(a):
 def template(project_name, digest, standard=False):
     path = template_path(project_name, digest)
     if not path.is_file():
-        raise ValueError(f"No template. Run fleet prepare {project_name}")
+        raise ValueError(f"No template. Run marina prepare {project_name}")
     obj = json.loads(path.read_text())
     if not obj["ready"] or time.time() - obj["stopped"] >= 14 * 86400:
         raise ValueError(
-            "Template past guaranteed retention. Refresh it with fleet prepare."
+            "Template past guaranteed retention. Refresh it with marina prepare."
         )
     return obj if standard else (optimized(obj) or obj)
 
@@ -606,10 +635,10 @@ def sync(obj):
         )
     cfg = project(obj["project"])
     folder = workspace(cfg, obj["workspace"])
-    data = src.patch(folder, obj["rev"], composer_dir=cfg.get("composer_dir"))
+    data = project_patch(obj["project"], cfg, folder, obj["rev"])
     if b.state(obj) not in b.RUNNING:
         raise ValueError(
-            "This task is asleep. Use fleet up or fleet resume NAME to sync."
+            "This task is asleep. Use marina up or marina resume NAME to sync."
         )
     b.extend(obj)
     ensure_tools(obj)
@@ -621,12 +650,12 @@ def create(a):
     cfg = project(a.project)
     if a.android and cfg["profile"] != "android":
         raise ValueError("--android requires an Android profile")
-    if a.infra and (cfg["profile"] != "monitor" or a.verify):
-        raise ValueError("--infra requires a Monitor task without --verify")
+    if a.infra and (cfg["profile"] != "sail" or a.verify):
+        raise ValueError("--infra requires a Sail task without --verify")
     if (
         a.frontend
-        and cfg["profile"] not in ("monitor", "android")
-        and cfg.get("app") != "dnd"
+        and cfg["profile"] not in ("sail", "android")
+        and cfg.get("recipe") != "server"
     ):
         raise ValueError("This project has no preview configured")
     rev = (
@@ -635,22 +664,24 @@ def create(a):
         else src.resolve(cfg["repo"], a.ref or cfg["ref"])
     )
     base = template(
-        a.project, fingerprint(cfg, rev), standard=getattr(a, "standard", False)
+        a.project,
+        fingerprint(cfg, rev, a.project),
+        standard=getattr(a, "standard", False),
     )
     name = b.safe_name(a.name)
-    obj = dict(
-        name=name,
-        kind="task",
-        profile=base["profile"],
-        project=a.project,
-        rev=base["rev"],
-        source=base["id"],
-        fingerprint=base["fingerprint"],
-        tooling=base.get("tooling"),
-        fast_sail=base.get("fast_sail"),
-        metro_cache=base.get("metro_cache"),
-        images=base.get("images", {}),
-    )
+    obj = {
+        "name": name,
+        "kind": "task",
+        "profile": base["profile"],
+        "project": a.project,
+        "rev": base["rev"],
+        "source": base["id"],
+        "fingerprint": base["fingerprint"],
+        "tooling": base.get("tooling"),
+        "fast_sail": base.get("fast_sail"),
+        "metro_cache": base.get("metro_cache"),
+        "images": base.get("images", {}),
+    }
     if getattr(a, "disposable", False):
         obj["disposable"] = True
     if getattr(a, "session", None):
@@ -660,11 +691,9 @@ def create(a):
     if a.worktree:
         directory = workspace(cfg, a.worktree)
         obj["workspace"] = str(directory)
-        data = src.patch(directory, base["rev"], composer_dir=cfg.get("composer_dir"))
+        data = project_patch(a.project, cfg, directory, base["rev"])
     else:
-        data = src.patch(
-            cfg["repo"], base["rev"], rev, composer_dir=cfg.get("composer_dir")
-        )
+        data = project_patch(a.project, cfg, cfg["repo"], base["rev"], rev)
         obj["target"] = rev
     try:
         b.create(obj, base["id"], ttl=a.ttl)
@@ -731,7 +760,7 @@ def gc(apply):
         print("No running tasks with a confirmed missing checkout.")
     if not apply:
         print(
-            "Dry run. Use fleet gc --apply to stop these tasks and retain their disks."
+            "Dry run. Use marina gc --apply to stop these tasks and retain their disks."
         )
 
 
@@ -743,19 +772,17 @@ def lifecycle(item):
         return "stopped · no disk retained"
     if state in b.RUNNING:
         if item.get("archiveAfter"):
-            until = dt.datetime.fromisoformat(item["archiveAfter"]).astimezone(
-                dt.timezone.utc
-            )
+            until = dt.datetime.fromisoformat(item["archiveAfter"]).astimezone(dt.UTC)
             return f"{state} · stops {until:%H:%M UTC}"
         return state + " · check auto-stop"
     if state in ("stopped", "archived") and item.get("snapshotAvailable") is False:
         return state + " · snapshot unavailable"
     if state in ("stopped", "archived") and item.get("stoppedAt"):
-        start = dt.datetime.fromisoformat(item["stoppedAt"]).astimezone(dt.timezone.utc)
+        start = dt.datetime.fromisoformat(item["stoppedAt"]).astimezone(dt.UTC)
         until = start + dt.timedelta(days=14)
         guarantee = (
             f"kept through {until:%Y-%m-%d %H:%M UTC}"
-            if until > dt.datetime.now(dt.timezone.utc)
+            if until > dt.datetime.now(dt.UTC)
             else "past guaranteed retention"
         )
         return state + " · " + guarantee
@@ -783,7 +810,7 @@ def listing():
             f"{obj['name']:31} {obj.get('profile', '?'):9} {obj.get('kind', '?'):10} {key:16} not listed"
         )
     if not machines:
-        print("No Fleet resources found in this account.")
+        print("No Marina resources found in this account.")
 
 
 def disk_usage(paths):
@@ -812,6 +839,7 @@ def disk_usage(paths):
         ],
         stdout=subprocess.PIPE,
         timeout=480,
+        check=False,
     )
     if result.returncode:
         print("Some file sizes could not be read", file=sys.stderr)
@@ -906,7 +934,7 @@ def disk(a):
     for p in sorted(unregistered):
         print("Inspect manually, no Git metadata  " + str(p))
     if a.worktrees:
-        print("Allocated space by checkout and Fleet cache, largest first", flush=True)
+        print("Allocated space by checkout and Marina cache, largest first", flush=True)
         sizes = disk_usage([*roots, *folders, src.CACHE])
         for amount, path in sizes:
             print(f"{amount / unit:8.2f} GiB  {path}")
@@ -914,7 +942,7 @@ def disk(a):
         print(f"Measured space in T3 worktree folders  {total / unit:.2f} GiB")
     else:
         print(
-            "Use fleet disk --worktrees for sizes and --docker for images, volumes and build cache."
+            "Use marina disk --worktrees for sizes and --docker for images, volumes and build cache."
         )
     if a.docker:
         missing = docker_orphans(t3root)
@@ -934,9 +962,9 @@ def cache_status(name, digest, inventory):
         return "needs preparation"
     row = inventory.get(obj["id"])
     if not row:
-        return f"{obj['name']} missing in this account | check fleet ls"
+        return f"{obj['name']} missing in this account | check marina ls"
     if row.get("dataExpiredAt") or row.get("snapshotAvailable") is False:
-        return f"{obj['name']} has no usable disk | check fleet ls"
+        return f"{obj['name']} has no usable disk | check marina ls"
     if row["state"] not in ("stopped", "archived"):
         return f"{obj['name']} is {row['state']} | wait for it to stop"
     age = (time.time() - obj["stopped"]) / 86400
@@ -961,10 +989,10 @@ def doctor():
     )
     if d.get("subscriptionCurrentPeriodEnd"):
         until = dt.datetime.fromisoformat(d["subscriptionCurrentPeriodEnd"]).astimezone(
-            dt.timezone.utc
+            dt.UTC
         )
         print(
-            f"Current period ends {until:%Y-%m-%d %H:%M UTC} | Fleet declines paid starts"
+            f"Current period ends {until:%Y-%m-%d %H:%M UTC} | Marina declines paid starts"
         )
     starts = d.get("starts", {})
     if all(period in starts for period in ("minute", "hour", "day")):
@@ -984,11 +1012,14 @@ def doctor():
     for project_name, cfg in projects().items():
         try:
             rev = src.resolve(cfg["repo"], cfg["ref"])
-            digest = fingerprint(cfg, rev)
+            digest = fingerprint(cfg, rev, project_name)
             status = cache_status(project_name, digest, inventory)
             print(f"{project_name}  {cfg['profile']}  {cfg['ref']} {rev[:9]}  {status}")
             head = src.resolve(cfg["repo"], "HEAD")
-            if head != rev and (other := fingerprint(cfg, head)) != digest:
+            if (
+                head != rev
+                and (other := fingerprint(cfg, head, project_name)) != digest
+            ):
                 print(
                     f"  Current checkout {head[:9]}  {cache_status(project_name, other, inventory)}"
                 )
@@ -1016,7 +1047,7 @@ def shutdown(obj):
     # A stopped Compose container referencing a registry image makes Boat
     # re-pull that image on restore. Keep the images and named volumes instead.
     if (
-        obj.get("profile") == "monitor"
+        obj.get("profile") == "sail"
         and obj.get("initialized")
         and b.state(obj) in b.RUNNING
     ):
@@ -1077,8 +1108,8 @@ def task(a):
         )
     if cmd in ("android", "install") and obj["profile"] != "android":
         raise ValueError("Choose an Android task")
-    if cmd == "infra" and obj["profile"] != "monitor":
-        raise ValueError("Choose a Monitor task")
+    if cmd == "infra" and obj["profile"] != "sail":
+        raise ValueError("Choose a Sail task")
     if cmd in ("android", "install", "frontend", "verify", "infra", "cache-test"):
         activate(obj, TTL, warm_running=False)
     if cmd == "infra":
@@ -1124,33 +1155,39 @@ def mobile_api(a):
     from . import bridge
 
     android = b.get(a.android, "task")
-    monitor = b.get(a.monitor, "task")
-    if android["profile"] != "android" or monitor["profile"] != "monitor":
-        raise ValueError("Use fleet mobile-api ANDROID_TASK MONITOR_TASK")
+    sail = b.get(a.sail, "task")
+    if android["profile"] != "android" or sail["profile"] != "sail":
+        raise ValueError("Use marina mobile-api ANDROID_TASK API_TASK")
     with b.lock("api-" + a.android):
-        with b.lock("task-" + a.monitor):
-            monitor = b.get(a.monitor, "task")
-            activate(monitor)
+        with b.lock("task-" + a.sail):
+            sail = b.get(a.sail, "task")
+            activate(sail)
             if not b.execute(
-                monitor,
+                sail,
                 "curl -sf --max-time 3 http://127.0.0.1:8181/@vite/client -o /dev/null && echo ready || :",
                 capture=True,
             ).strip():
-                runtime(monitor, "frontend")
+                runtime(sail, "frontend")
         with b.lock("task-" + a.android):
             android = b.get(a.android, "task")
             activate(android)
             runtime(android, "frontend")
-        return bridge.mobile(android, monitor)
+        options = local.options(android["project"], project(android["project"]))
+        return bridge.mobile(
+            android,
+            sail,
+            options.get("MARINA_ANDROID_PROBE_PATH", "/"),
+            options.get("MARINA_ANDROID_PROBE_STATUS", "200"),
+        )
 
 
 def session_key(cfg, root):
-    label = os.environ.get("FLEET_SESSION")
+    label = os.environ.get("MARINA_SESSION") or os.environ.get("FLEET_SESSION")
     if not label and cfg.get("remote") and Path(cfg["repo"]).resolve() == root:
         label = os.environ.get("T3CODE_THREAD_ID")
         if not label:
             raise ValueError(
-                "No T3 thread ID. Use fleet --session NAME outside T3 or export FLEET_SESSION."
+                "No T3 thread ID. Use marina --session NAME outside T3 or export MARINA_SESSION."
             )
     if label:
         if not label.strip() or len(label) > 256:
@@ -1160,28 +1197,33 @@ def session_key(cfg, root):
         ).hexdigest()
 
 
-def current_project():
+def registered_checkout():
     root = Path(src.git(".", "rev-parse", "--show-toplevel").decode().strip()).resolve()
     for name, cfg in projects().items():
         try:
             workspace(cfg, root)
         except (ValueError, subprocess.CalledProcessError):
             continue
-        session = session_key(cfg, root)
-        if session:
-            return name, cfg, root, name[:26] + "-t-" + session[:18]
-        branch = src.git(root, "rev-parse", "--abbrev-ref", "HEAD").strip()
-        if branch == b"HEAD":
-            branch = src.resolve(root, "HEAD").encode()
-        binding = hashlib.sha256(os.fsencode(root) + b"\x00" + branch).hexdigest()[:12]
-        return name, cfg, root, name[:32] + "-" + binding
-    raise ValueError("No project is registered for this checkout. See fleet projects.")
+        return name, cfg, root
+    raise ValueError("No project is registered for this checkout. See marina projects.")
+
+
+def current_project():
+    name, cfg, root = registered_checkout()
+    session = session_key(cfg, root)
+    if session:
+        return name, cfg, root, name[:26] + "-t-" + session[:18]
+    branch = src.git(root, "rev-parse", "--abbrev-ref", "HEAD").strip()
+    if branch == b"HEAD":
+        branch = src.resolve(root, "HEAD").encode()
+    binding = hashlib.sha256(os.fsencode(root) + b"\x00" + branch).hexdigest()[:12]
+    return name, cfg, root, name[:32] + "-" + binding
 
 
 def bound_task(name, cfg, root, key):
     session = session_key(cfg, root)
     if not session or not b.record(key).is_file():
-        raise ValueError("No remote workspace in this thread. Start with fleet up.")
+        raise ValueError("No remote workspace in this thread. Start with marina up.")
     obj = b.get(key, "task")
     if obj["project"] != name or obj.get("session") != session or obj["name"] != key:
         raise ValueError("Unexpected workspace binding")
@@ -1189,6 +1231,9 @@ def bound_task(name, cfg, root, key):
 
 
 def here(a):
+    if a.cmd == "guide":
+        name, _, _ = registered_checkout()
+        return local.guide(name, a)
     if a.cmd == "preview" and a.name:
         obj = b.get(a.name, "task")
         cfg = project(obj["project"])
@@ -1201,13 +1246,16 @@ def here(a):
         print(key)
         return
     if a.cmd == "context":
-        values = dict(
-            project=name,
-            profile=cfg["profile"],
-            ref=cfg["ref"],
-            task=key,
-            remote=bool(session_key(cfg, root)),
-        )
+        values = {
+            "project": name,
+            "profile": cfg["profile"],
+            "ref": cfg["ref"],
+            "task": key,
+            "remote": bool(session_key(cfg, root)),
+        }
+        guide = local.local_path(name, "AGENTS.md")
+        if guide.exists():
+            values["guide"] = str(guide)
         if b.record(key).exists():
             obj = b.get(key, "task")
             values.update(
@@ -1226,8 +1274,8 @@ def here(a):
                 jobs.require_idle(obj)
             return publish.run(a, cfg, obj)
     if a.cmd == "preview":
-        if cfg["profile"] not in ("monitor", "android") and cfg.get("app") != "dnd":
-            raise ValueError("Use fleet forward with the project port")
+        if cfg["profile"] not in ("sail", "android") and cfg.get("recipe") != "server":
+            raise ValueError("Use marina forward with the project port")
         if a.local is not None and cfg["profile"] == "android":
             raise ValueError("--local is only for a web preview")
         lease = (
@@ -1248,7 +1296,7 @@ def here(a):
                     runtime(obj, "android")
             if port is None:
                 return b.cli("desktop", obj["id"])
-            host = "127.0.0.1" if port == 8181 else f"fleet-{port}.localhost"
+            host = "127.0.0.1" if port == 8181 else f"marina-{port}.localhost"
             print(
                 f"Private {obj['project']} preview on http://{host}:{port} (Ctrl+C closes the tunnel)",
                 flush=True,
@@ -1307,7 +1355,7 @@ def here(a):
 def edit(a, name, cfg, root, key):
     if not session_key(cfg, root):
         raise ValueError(
-            "Use a remote project or fleet --session NAME for isolated edits"
+            "Use a remote project or marina --session NAME for isolated edits"
         )
     repo = cfg["repo"]
     if a.cmd == "recover":
@@ -1315,7 +1363,7 @@ def edit(a, name, cfg, root, key):
     path = getattr(a, "path", None)
     upload = a.cmd in ("write", "apply")
     if not upload and not b.record(key).exists():
-        raise ValueError("No workspace in this thread. Start with fleet up.")
+        raise ValueError("No workspace in this thread. Start with marina up.")
     data = recovery.read_input(path) if upload else None
     with contextlib.redirect_stdout(sys.stderr):
         obj = checkout_up(name, cfg, root, key, warm_running=False)
@@ -1334,11 +1382,11 @@ def activate(obj, ttl=TTL, warm_running=True):
     if obj.get("workspace"):
         cfg = project(obj["project"])
         root = workspace(cfg, obj["workspace"])
-        data = src.patch(root, obj["rev"], composer_dir=cfg.get("composer_dir"))
+        data = project_patch(obj["project"], cfg, root, obj["rev"])
     elif obj.get("target") and not obj.get("initialized"):
         cfg = project(obj["project"])
-        data = src.patch(
-            cfg["repo"], obj["rev"], obj["target"], composer_dir=cfg.get("composer_dir")
+        data = project_patch(
+            obj["project"], cfg, cfg["repo"], obj["rev"], obj["target"]
         )
     state = b.state(obj)
     if state in ("stopping", "archiving"):
@@ -1352,7 +1400,7 @@ def activate(obj, ttl=TTL, warm_running=True):
         b.extend(obj, ttl)
     else:
         raise ValueError(
-            "Check the current sandbox state with fleet ls before continuing"
+            "Check the current sandbox state with marina ls before continuing"
         )
     ensure_tools(obj)
     if data is not None:
@@ -1372,7 +1420,7 @@ def preserve_binding(obj):
     # previously retained snapshot is no longer listed by Boat.
     row = next((i for i in b.inventory() if i["id"] == obj["id"]), None)
     if row and row.get("state") not in ("stopped", "archived", "error", "deleted"):
-        raise ValueError("Use fleet down before replacing a live task")
+        raise ValueError("Use marina down before replacing a live task")
     name = "prior-" + hashlib.sha256(obj["id"].encode()).hexdigest()[:16]
     with b.lock("task-" + name):
         if b.record(name).exists() and b.get(name)["id"] != obj["id"]:
@@ -1400,7 +1448,7 @@ def checkout_up(
         raise ValueError("Select a ref only in a remote thread workspace")
     if not session:
         rev = src.resolve(root, "HEAD")
-        src.patch(root, rev, composer_dir=cfg.get("composer_dir"))
+        project_patch(name, cfg, root, rev)
     if b.record(key).is_file():
         if disposable:
             raise ValueError("A disposable command requires a new task name")
@@ -1415,7 +1463,7 @@ def checkout_up(
             preserve_binding(obj)
         elif standard and (obj.get("fast_sail") or obj.get("metro_cache")):
             raise ValueError(
-                "This task uses an optimized template. Use fleet down, then fleet up --fresh --standard."
+                "This task uses an optimized template. Use marina down, then marina up --fresh --standard."
             )
         elif session and ref and src.resolve(root, ref) != obj["target"]:
             raise ValueError(
@@ -1424,10 +1472,10 @@ def checkout_up(
         elif (
             not session
             and obj.get("fingerprint")
-            and obj["fingerprint"] != fingerprint(cfg, rev)
+            and obj["fingerprint"] != fingerprint(cfg, rev, name)
         ):
             raise ValueError(
-                "Runtime inputs changed. Run fleet down, then fleet up --fresh. The old disk is retained."
+                "Runtime inputs changed. Run marina down, then marina up --fresh. The old disk is retained."
             )
         else:
             activate(obj, ttl, warm_running=warm_running)
@@ -1463,7 +1511,7 @@ def checkout_up(
         )
         obj = b.get(key, "task")
     if warm_running:
-        print(f"Ready. Use fleet exec -- COMMAND or fleet down. Task {key}.")
+        print(f"Ready. Use marina exec -- COMMAND or marina down. Task {key}.")
     return obj
 
 
@@ -1478,7 +1526,7 @@ def ttl(p, default=TTL):
 
 def main():
     os.umask(0o077)
-    p = argparse.ArgumentParser(prog="fleet", description=__doc__)
+    p = argparse.ArgumentParser(prog="marina", description=__doc__)
     p.add_argument("--version", action="version", version="%(prog)s " + __version__)
     p.add_argument(
         "--session",
@@ -1498,7 +1546,7 @@ def main():
     )
     for action, description in (
         ("init", "Set up this repository and opt in this host"),
-        ("trust", "Opt this host into an existing fleet.toml"),
+        ("trust", "Opt this host into an existing marina.toml"),
     ):
         q = subs.add_parser(action, help=description)
         q.add_argument(
@@ -1530,7 +1578,7 @@ def main():
             )
     for cmd, description in [
         ("doctor", "Check access, budget and cache freshness"),
-        ("ls", "Show only Fleet-owned Boat machines"),
+        ("ls", "Show only Marina-owned Boat machines"),
         ("projects", "List registered repositories"),
         ("limits", "Show Boat plan limits"),
     ]:
@@ -1540,7 +1588,7 @@ def main():
         ("exec", "Run a command in this workspace"),
         ("once", "Run in a separate warm fork that discards its disk on stop"),
         ("down", "Sleep the current checkout’s task"),
-        ("here", "Print the current checkout’s fleet name"),
+        ("here", "Print the current checkout’s marina name"),
         (
             "context",
             "Show local routing and the pinned source without starting compute",
@@ -1578,6 +1626,18 @@ def main():
                 type=int,
                 help="Web preview loopback port (default: first free from 8181)",
             )
+    q = subs.add_parser(
+        "guide", help="Read this project's private host guidance without compute"
+    )
+    group = q.add_mutually_exclusive_group()
+    group.add_argument(
+        "--init",
+        action="store_true",
+        help="Create missing local notes and print the path",
+    )
+    group.add_argument(
+        "--path", action="store_true", help="Print the path without writing"
+    )
     subs.add_parser(
         "inspect",
         help="Read live VM resources, service health and tracked changes without starting or renewing",
@@ -1612,7 +1672,7 @@ def main():
         "save", help="Commit remote changes to a local branch without checkout"
     )
     q.add_argument(
-        "--branch", help="New local branch, default fleet/<task> or last saved branch"
+        "--branch", help="New local branch, default marina/<task> or last saved branch"
     )
     q.add_argument("-m", "--message", required=True)
     for cmd, desc in (
@@ -1632,7 +1692,7 @@ def main():
             )
             q.add_argument(
                 "--issue",
-                help="Apply a GH-123 or BIG-123 title prefix and closing line",
+                help="Apply a GitHub or external issue title prefix and closing line",
             )
             q.add_argument(
                 "--base", help="Target branch, defaults to the registered origin branch"
@@ -1657,7 +1717,7 @@ def main():
     q.add_argument(
         "--worktrees",
         action="store_true",
-        help="Measure each local checkout and Fleet cache",
+        help="Measure each local checkout and Marina cache",
     )
     q.add_argument(
         "--docker", action="store_true", help="Include the Docker disk summary"
@@ -1691,17 +1751,17 @@ def main():
     )
     q = subs.add_parser(
         "optimize",
-        help="Prepare a faster Monitor or Android template and keep the original",
+        help="Prepare a faster Sail or Android template and keep the original",
     )
     q.add_argument("project", type=b.safe_name)
     q.add_argument("--ref")
     q.add_argument("--name", type=b.safe_name)
     q = subs.add_parser(
         "mobile-api",
-        help="Link an Android application to a private Monitor development API",
+        help="Link an Android application to a private Sail development API",
     )
     q.add_argument("android", type=b.safe_name)
-    q.add_argument("monitor", type=b.safe_name)
+    q.add_argument("sail", type=b.safe_name)
     q = subs.add_parser("create", help="Fork a fresh task and start its runtime")
     q.add_argument("project", type=b.safe_name)
     q.add_argument("name", type=b.safe_name)
@@ -1726,7 +1786,7 @@ def main():
             "Reinstall offline in a disposable directory using the saved caches",
         ),
         ("frontend", "Start frontend on this task"),
-        ("infra", "Use Monitor MySQL and Redis"),
+        ("infra", "Use Sail MySQL and Redis"),
         ("android", "Start emulator and install the development client"),
         (
             "install",
@@ -1738,7 +1798,7 @@ def main():
         ("desktop", "Open the Boat desktop"),
         ("get", "Download a selected artifact to a new file"),
         ("usage", "Show remote disk use"),
-        ("tools", "Replace only Fleet runtime scripts"),
+        ("tools", "Replace only Marina runtime scripts"),
         ("id", "Print the Boat sandbox ID"),
     ]:
         q = subs.add_parser(cmd, help=description)
@@ -1770,7 +1830,7 @@ def main():
     if a.session is not None:
         if not a.session.strip():
             raise ValueError("Choose a nonempty session")
-        os.environ["FLEET_SESSION"] = a.session
+        os.environ["MARINA_SESSION"] = a.session
     if a.cmd in (
         "up",
         "down",
@@ -1779,6 +1839,7 @@ def main():
         "exec",
         "once",
         "context",
+        "guide",
         "inspect",
         "logs",
         "wait",
@@ -1838,7 +1899,7 @@ def entrypoint():
     except KeyboardInterrupt:
         sys.exit(130)
     except b.RemoteError as ex:
-        print("fleet:", ex, file=sys.stderr)
+        print("marina:", ex, file=sys.stderr)
         sys.exit(ex.status)
     except (
         OSError,
@@ -1847,5 +1908,5 @@ def entrypoint():
         subprocess.SubprocessError,
         KeyError,
     ) as ex:
-        print("fleet:", ex, file=sys.stderr)
+        print("marina:", ex, file=sys.stderr)
         sys.exit(1)

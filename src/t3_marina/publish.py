@@ -56,7 +56,7 @@ def github_repo(remote):
     )
     if not match or match[1].split("/")[1] in (".", ".."):
         raise ValueError(
-            "fleet pr requires a github.com origin with no embedded credentials"
+            "marina pr requires a github.com origin with no embedded credentials"
         )
     return match[1]
 
@@ -78,11 +78,15 @@ def github(repo, path, payload=None):
 def issue_fields(issue, title, body):
     if not issue:
         return title, body
-    if not re.fullmatch(r"(?:GH-|#|BIG-)[1-9][0-9]*", issue):
-        raise ValueError("Use --issue GH-123, '#123' or BIG-123")
+    if not re.fullmatch(r"(?:[A-Z][A-Z0-9]{0,15}-|#)[1-9][0-9]*", issue):
+        raise ValueError(
+            "Use --issue GH-123, '#123' or an external project key like DEV-123"
+        )
     key = "GH-" + issue[1:] if issue.startswith("#") else issue
     prefix = f"[{key}]"
-    if re.match(r"^\[(?:GH|BIG)-\d+\]", title) and not title.startswith(prefix):
+    if re.match(r"^\[[A-Z][A-Z0-9]{0,15}-\d+\]", title) and not title.startswith(
+        prefix
+    ):
         raise ValueError("The issue prefix and --issue do not match")
     if not title.startswith(prefix):
         title = f"{prefix} {title}"
@@ -209,14 +213,14 @@ def run(args, cfg, obj):
     branch, sha = obj.get("branch"), obj.get("saved")
     if not branch or not sha or not obj.get("session"):
         raise ValueError(
-            "Use fleet save to create a branch in this thread before publishing"
+            "Use marina save to create a branch in this thread before publishing"
         )
     repo = cfg["repo"]
     ref = recovery.branch_ref(repo, branch)
     target = recovery.valid_oid(obj["target"])
     if recovery.oid_of(repo, ref) != recovery.valid_oid(sha):
         raise ValueError(
-            "The local branch moved outside Fleet. Review it before publishing."
+            "The local branch moved outside Marina. Review it before publishing."
         )
     if cfg["ref"] in (branch, "origin/" + branch, ref) or sha == target:
         raise ValueError(
@@ -237,7 +241,7 @@ def run(args, cfg, obj):
         return print(
             f"Would publish {sha} and open or reuse a {kind} on {slug} from {branch} into {data['base']}"
         )
-    if args.issue and not args.issue.startswith("BIG-"):
+    if args.issue and args.issue.startswith(("GH-", "#")):
         number = int(args.issue.removeprefix("GH-").removeprefix("#"))
         issue = github(repo, f"repos/{slug}/issues/{number}")
         if issue.get("number") != number or "pull_request" in issue:

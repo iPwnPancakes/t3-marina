@@ -18,7 +18,7 @@ from pathlib import Path
 HOME = Path.home()
 STATE = HOME / ".local/state/t3-boat"
 BOAT = HOME / ".local/bin/boat"
-OWNER = "t3-fleet"
+OWNER = "t3-marina"
 DEFAULT_TTL = 1800
 RUNNING = ("running", "ready", "active", "idle")
 # Boat can otherwise propagate unrelated provider keys already in the agent's environment.
@@ -71,7 +71,7 @@ def record(name):
 def get(name, kind=None):
     path = record(name)
     if not path.is_file():
-        raise ValueError(f"Unknown fleet name {name}. See fleet ls.")
+        raise ValueError(f"Unknown marina name {name}. See marina ls.")
     obj = json.loads(path.read_text())
     sid(obj["id"])
     if kind and obj.get("kind") != kind:
@@ -91,6 +91,7 @@ def cli(*args, capture=False, timeout=180):
         timeout=timeout,
         stdout=subprocess.PIPE if capture else None,
         stdin=subprocess.DEVNULL,
+        check=False,
     )
     if proc.returncode:
         raise RuntimeError(f"boat {args[0]} failed (exit {proc.returncode})")
@@ -144,9 +145,9 @@ def budget(d, ttl, starting=True):
         for period in ("minute", "hour", "day")
     ):
         raise RuntimeError(
-            "No included starts left in this window. Check fleet limits."
+            "No included starts left in this window. Check marina limits."
         )
-    # Each active Fleet VM has a maximum 2h lease. Reserve that much per peer
+    # Each active Marina VM has a maximum 2h lease. Reserve that much per peer
     # even when a short fork follows a long build. Do not count a wallet balance.
     peers = max(0, int(d["activeSandboxes"]) - (0 if starting else 1))
     if remaining(d) < peers * 7200 + ttl + 120:
@@ -156,7 +157,13 @@ def budget(d, ttl, starting=True):
 
 
 def inventory():
-    return query("list", "--all", "--label", "owner=" + OWNER)["sandboxes"]
+    # Restored disks still carry the previous owner label.
+    rows = query("list", "--all")["sandboxes"]
+    return [
+        row
+        for row in rows
+        if (row.get("labels") or {}).get("owner") in (OWNER, "t3-fleet")
+    ]
 
 
 def recover_attempt(obj, attempt, ttl):
@@ -180,7 +187,7 @@ def create(obj, source=None, ttl=DEFAULT_TTL):
     with lock("admission"):
         if record(name).exists():
             raise ValueError(
-                f"Name {name} already exists. Use fleet resume or choose another name."
+                f"Name {name} already exists. Use marina resume or choose another name."
             )
         budget(limits(), ttl)
         attempt = secrets.token_hex(12)
@@ -215,6 +222,7 @@ def create(obj, source=None, ttl=DEFAULT_TTL):
                 stdout=subprocess.PIPE,
                 stdin=subprocess.DEVNULL,
                 timeout=240,
+                check=False,
             )
             output = result.stdout
             error = result.returncode != 0
@@ -246,7 +254,7 @@ def create(obj, source=None, ttl=DEFAULT_TTL):
             error = True
         if error:
             raise RuntimeError(
-                f"Boat start did not complete. Run fleet ls before retrying ({name})."
+                f"Boat start did not complete. Run marina ls before retrying ({name})."
             )
         obj["state"] = "running"
         save(obj)
@@ -332,7 +340,7 @@ def execute(obj, cmd, timeout=600, capture=False, detach=False, *, max_output=No
                         status = 1
                 elif event == "error":
                     raise RuntimeError(
-                        "Boat rejected the remote command. Check fleet ls and fleet doctor."
+                        "Boat rejected the remote command. Check marina ls and marina doctor."
                     )
             rc = proc.wait()
         except BaseException:
@@ -392,7 +400,7 @@ def stop_disposable(obj):
         if not row or row["state"] in ("stopped", "deleted", "archived"):
             break
         if time.monotonic() >= end or row["state"] in ("failed", "error"):
-            raise RuntimeError(f"Check fleet ls for disposal of {obj['name']}")
+            raise RuntimeError(f"Check marina ls for disposal of {obj['name']}")
         time.sleep(2)
     if record(obj["name"]).exists() and get(obj["name"])["id"] == obj["id"]:
         record(obj["name"]).unlink()
@@ -410,7 +418,7 @@ def stop(obj):
         return
     if current not in ("stopping", "archiving"):
         # Exact snapshots protect memory-mapped writes (especially SQLite).
-        flags = ["--exact"] if obj.get("profile") == "monitor" else []
+        flags = ["--exact"] if obj.get("profile") == "sail" else []
         cli("stop", sid(obj["id"]), "--yes", *flags, timeout=150, capture=True)
     obj["state"] = "stopping"
     save(obj)

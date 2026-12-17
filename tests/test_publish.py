@@ -1,4 +1,4 @@
-"""Publish pinned Fleet commits without ever checking out the branch."""
+"""Publish pinned Marina commits without ever checking out the branch."""
 
 import json
 import os
@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import test_remote
 
-from boat_fleet import publish
+from t3_marina import publish
 
 
 class Publish(unittest.TestCase):
@@ -230,8 +230,8 @@ else:
             (posted["title"], posted["body"]),
         )
         self.assertEqual(
-            publish.issue_fields("BIG-7", "Fix one", "text"),
-            ("[BIG-7] Fix one", "text\n\nCloses BIG-7\n"),
+            publish.issue_fields("DEV-7", "Fix one", "text"),
+            ("[DEV-7] Fix one", "text\n\nCloses DEV-7\n"),
         )
 
     def test_refuse_ambiguous_or_other_github_names(self):

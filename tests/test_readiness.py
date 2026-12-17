@@ -1,11 +1,11 @@
-"""Service probes on resumed Monitor sandboxes, with no Docker daemon required."""
+"""Service probes on resumed Sail sandboxes, with no Docker daemon required."""
 
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
-from boat_fleet import fleet
+from t3_marina import cli
 
 SAIL = """#!/bin/bash
 echo "$@" >>calls
@@ -49,7 +49,7 @@ class Readiness(unittest.TestCase):
                 infra_up "$2"
             """,
                 "test",
-                fleet.BASE / "monitor.sh",
+                cli.BASE / "sail.sh",
                 limit,
             ],
             cwd=root,

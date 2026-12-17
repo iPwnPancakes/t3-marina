@@ -32,7 +32,7 @@ def endpoint(info):
 
 
 def edit(path, change):
-    """Merge the one Fleet entry back into the latest file, preserving other hosts."""
+    """Merge the one Marina entry back into the latest file, preserving other hosts."""
     with b.lock("device-settings"):
         if path.is_symlink():
             raise RuntimeError("Refusing a symlink for " + str(path))
@@ -121,7 +121,7 @@ def pinned_host(host, port, key, tag):
 def connect(obj, install=None):
     """Authorize one temporary device key. Private material never leaves T3."""
     host, port = endpoint(b.query("info", b.sid(obj["id"]))["sandbox"])
-    tag = "fleet-" + secrets.token_hex(10)
+    tag = "marina-" + secrets.token_hex(10)
     with tempfile.TemporaryDirectory(dir=b.STATE, prefix="device-") as folder:
         key = Path(folder) / "id_ed25519"
         subprocess.run(
@@ -130,14 +130,14 @@ def connect(obj, install=None):
         )
         public = key.with_suffix(".pub").read_text().strip()
         # These default search paths let a non-interactive SSH session discover
-        # the same private SDK and AVD as Fleet without changing a shell profile.
+        # the same private SDK and AVD as Marina without changing a shell profile.
         setup = (
             """set -eu
 umask 077
 mkdir -p ~/.ssh ~/Android ~/.android
 test -x ~/fleet/sdk/platform-tools/adb
 test -x ~/fleet/sdk/emulator/emulator
-test -f ~/fleet/avd/Fleet.ini
+test -f ~/fleet/avd/Marina.ini || test -f ~/fleet/avd/Fleet.ini
 if [ ! -e ~/Android/Sdk ]; then ln -s ~/fleet/sdk ~/Android/Sdk; fi
 if [ ! -e ~/.android/avd ]; then ln -s ~/fleet/avd ~/.android/avd; fi
 test "$(realpath ~/Android/Sdk)" = "$HOME/fleet/sdk"
@@ -150,14 +150,14 @@ printf '\\n%s\\n' """
         try:
             hostkey = b.execute(obj, setup, capture=True, timeout=30).decode()
             target = "user@" + host
-            row = dict(
-                kind="ssh",
-                id="boat-" + obj["id"],
-                label="Boat " + obj["name"],
-                target=target,
-                port=port,
-                identityFile=str(key),
-            )
+            row = {
+                "kind": "ssh",
+                "id": "boat-" + obj["id"],
+                "label": "Boat " + obj["name"],
+                "target": target,
+                "port": port,
+                "identityFile": str(key),
+            }
             with pinned_host(host, port, hostkey, tag):
                 subprocess.run(
                     [
@@ -190,7 +190,7 @@ printf '\\n%s\\n' """
                     )
                     if install:
                         print(
-                            "Open Fleet on this host in the T3 Device panel. Installing the APK after Android boots.",
+                            "Open the emulator on this host in the T3 Device panel. Installing the APK after Android boots.",
                             flush=True,
                         )
                         try:
@@ -201,7 +201,7 @@ printf '\\n%s\\n' """
                             subprocess.SubprocessError,
                         ) as exc:
                             print(
-                                f"Installation deferred ({exc}). Once Android is open, run fleet install {obj['name']}.",
+                                f"Installation deferred ({exc}). Once Android is open, run marina install {obj['name']}.",
                                 file=sys.stderr,
                             )
                     while True:

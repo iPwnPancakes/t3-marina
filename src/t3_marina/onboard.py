@@ -16,35 +16,37 @@ from . import bundle, provider, recovery
 ROOT = Path(__file__).resolve().parent
 SKILL = ROOT / "skill"
 if not SKILL.is_dir():
-    SKILL = ROOT.parents[1] / "skills/boat-fleet"
-SOURCE = "iPwnPancakes/fleet"
+    SKILL = ROOT.parents[1] / "skills/t3-marina"
+SOURCE = "iPwnPancakes/t3-marina"
 PROFILES = ("shell", "node", "android", "sail")
 RECIPES = ("composer", "server", "uv")
-MARK = "<!-- boat-fleet:start -->"
-END = "<!-- boat-fleet:end -->"
-GUIDANCE = """## Fleet remote development
+MARK = "<!-- t3-marina:start -->"
+END = "<!-- t3-marina:end -->"
+GUIDANCE = """## Marina remote development
 
-In T3 Code, check `fleet context` before implementation. When it reports
-`remote: true`, use the boat-fleet skill. This thread's Boat VM provides
+In T3 Code, check `marina context` before implementation. When it reports
+`remote: true`, use the t3-marina skill and read `marina guide` on the host
+when a guide is listed. This thread's Boat VM provides
 isolation and replaces local worktree creation and local service startup.
-Treat the shared checkout as read-only. Run `fleet up`, inspect the selected
-source and use `fleet exec -- COMMAND`, `fleet write` or `fleet apply` for all
+Treat the shared checkout as read-only. Run `marina up`, inspect the selected
+source and use `marina exec -- COMMAND`, `marina write` or `marina apply` for all
 project work. Keep normal project wrappers, tests, reviews and delivery rules.
-Review `fleet diff` and checkpoint before stopping. For authorized commits use
-`fleet save` on a new branch. Finish with `fleet down`. Never fall back to
-editing the shared checkout when Fleet is unavailable. Read-only questions
+Review `marina diff` and checkpoint before stopping. For authorized commits use
+`marina save` on a new branch. Finish with `marina down`. Never fall back to
+editing the shared checkout when Marina is unavailable. Read-only questions
 do not start compute. Other development environments keep their usual rules."""
-USER_GUIDANCE = """## T3 projects using Fleet
+USER_GUIDANCE = """## T3 projects using Marina
 
-For implementation in T3, check `fleet context` in the repository before
+For implementation in T3, check `marina context` in the repository before
 editing. This applies only to registered remote projects in the main checkout.
-If it reports `remote: true`, load the boat-fleet skill. The local T3 thread
-is a controller. Its Boat workspace replaces the repository's local worktree
+If it reports `remote: true`, load the t3-marina skill. Run `marina guide` on
+the host when a guide is listed. The local T3 thread is a controller. Its Boat
+workspace replaces the repository's local worktree
 and service provisioning steps. Keep the host checkout read-only, including
-for tests and generated files. Use `fleet up`, `fleet exec -- COMMAND`,
-`fleet write`, `fleet apply`, `fleet diff` and `fleet down`. Use `fleet save`
+for tests and generated files. Use `marina up`, `marina exec -- COMMAND`,
+`marina write`, `marina apply`, `marina diff` and `marina down`. Use `marina save`
 for authorized branch commits and publish from the host only when authorized.
-Keep project rules for the runtime, verification, review and delivery. If Fleet
+Keep project rules for the runtime, verification, review and delivery. If Marina
 fails in an enabled project, diagnose it without writing to the shared checkout.
 Leave unregistered repositories and existing isolated worktrees on their usual
 workflow. Investigation alone does not start compute."""
@@ -57,7 +59,7 @@ def skill_files():
         if p.is_file() and not p.is_symlink() and "__pycache__" not in p.parts
     }
     if "SKILL.md" not in files:
-        raise ValueError("The installed Fleet skill is missing")
+        raise ValueError("The installed Marina skill is missing")
     return files
 
 
@@ -72,6 +74,14 @@ def skill_hash(files):
 
 def managed(old, body):
     text = old.decode()
+    # Upgrade the previous managed block in place, leaving all other text alone.
+    old_start, old_end = "<!-- boat-fleet:start -->", "<!-- boat-fleet:end -->"
+    if old_start in text or old_end in text:
+        if MARK in text or END in text:
+            raise ValueError(
+                "Found both Fleet and Marina guidance. Review before updating."
+            )
+        text = text.replace(old_start, MARK).replace(old_end, END)
     block = MARK + "\n" + body + "\n" + END
     if MARK not in text and END not in text:
         return (
@@ -83,7 +93,7 @@ def managed(old, body):
         or text.index(MARK) > text.index(END)
     ):
         raise ValueError(
-            "Malformed Fleet guidance block. Preserve and repair it before retrying."
+            "Malformed Marina guidance block. Preserve and repair it before retrying."
         )
     return (text.split(MARK)[0] + block + text.split(END)[1]).encode()
 
@@ -123,8 +133,8 @@ def write_files(root, changes):
 
 def install_skill(args):
     home = Path.home().resolve()
-    folder = ".codex/skills/boat-fleet"
-    link = home / ".claude/skills/boat-fleet"
+    folder = ".codex/skills/t3-marina"
+    link = home / ".claude/skills/t3-marina"
     if link.resolve() != home / folder and (link.exists() or link.is_symlink()):
         raise ValueError("Existing Claude skill is not linked to the Codex skill")
     files = skill_files()
@@ -148,14 +158,14 @@ def install_skill(args):
     if not link.is_symlink():
         link.parent.mkdir(parents=True, exist_ok=True)
         link.symlink_to(home / folder, target_is_directory=True)
-    print(f"Fleet skill available to Codex and Claude. Updated {len(changes)} files.")
+    print(f"Marina skill available to Codex and Claude. Updated {len(changes)} files.")
 
 
 def manifest(name, cfg):
     result = {
         "version": 1,
         "project": name,
-        "profile": "sail" if cfg["profile"] == "monitor" else cfg["profile"],
+        "profile": cfg["profile"],
         "ref": cfg["ref"],
         "ttl": cfg.get("ttl", provider.DEFAULT_TTL),
     }
@@ -193,17 +203,17 @@ def validate(values, root):
         or type(values.get("version")) is not int
         or values["version"] != 1
     ):
-        raise ValueError("Expected fleet.toml version 1 with known fields only")
+        raise ValueError("Expected marina.toml version 1 with known fields only")
     if any(
         not isinstance(val, str)
         for key, val in values.items()
         if key not in ("version", "ttl")
     ):
-        raise ValueError("Expected string Fleet settings")
+        raise ValueError("Expected string Marina settings")
     name = provider.safe_name(values.get("project", ""))
     profile = values.get("profile")
     if profile not in PROFILES:
-        raise ValueError("Choose a supported Fleet profile")
+        raise ValueError("Choose a supported Marina profile")
     ttl = values.get("ttl", provider.DEFAULT_TTL)
     if type(ttl) is not int or not 60 <= ttl <= 7200:
         raise ValueError("Expected a TTL between 60 and 7200 seconds")
@@ -211,21 +221,19 @@ def validate(values, root):
     if not re.fullmatch("[A-Za-z0-9][A-Za-z0-9_./-]{0,199}", ref) or ".." in ref:
         raise ValueError("Choose a committed base ref")
     sha = recovery.valid_oid(bundle.resolve(root, ref))
-    cfg = dict(
-        repo=str(root),
-        remote=True,
-        ref=ref,
-        profile="monitor" if profile == "sail" else profile,
-        ttl=ttl,
-    )
+    cfg = {
+        "repo": str(root),
+        "remote": True,
+        "ref": ref,
+        "profile": profile,
+        "ttl": ttl,
+    }
     recipe = values.get("recipe")
     if "recipe" in values:
         if recipe not in RECIPES or profile not in ("shell", "node"):
             raise ValueError("Choose a supported recipe for a shell or node profile")
-        if recipe == "server":
-            if profile != "node":
-                raise ValueError("The server recipe needs a node profile")
-            cfg["app"] = "dnd"  # existing snapshot marker
+        if recipe == "server" and profile != "node":
+            raise ValueError("The server recipe needs a node profile")
         if recipe == "uv" and profile != "shell":
             raise ValueError("The uv recipe needs a shell profile")
         cfg["recipe"] = recipe
@@ -249,22 +257,22 @@ def scripts(cfg):
 
     def add(label, action, icon):
         result.append(
-            dict(
-                name="Boat · " + label,
-                command=action,
-                icon=icon,
-                runOnWorktreeCreate=False,
-            )
+            {
+                "name": "Boat · " + label,
+                "command": action,
+                "icon": icon,
+                "runOnWorktreeCreate": False,
+            }
         )
 
-    add("Start or resume", "fleet up", "play")
+    add("Start or resume", "marina up", "play")
     if cfg["profile"] == "android":
-        add("Device panel", "fleet device", "debug")
-        add("Android desktop", "fleet preview", "debug")
-    if cfg["profile"] == "monitor" or cfg.get("app") == "dnd":
-        add("Preview", "fleet preview", "debug")
-    add("Link T3", 'fleet up && fleet link "$(fleet here)"', "configure")
-    add("Stop", "fleet down", "configure")
+        add("Device panel", "marina device", "debug")
+        add("Android desktop", "marina preview", "debug")
+    if cfg["profile"] == "sail" or cfg.get("recipe") == "server":
+        add("Preview", "marina preview", "debug")
+    add("Link T3", 'marina up && marina link "$(marina here)"', "configure")
+    add("Stop", "marina down", "configure")
     return result
 
 
@@ -276,11 +284,11 @@ def project_files(read, values, cfg):
         if old != new:
             changes[path] = (old, new)
 
-    current = read("fleet.toml")
+    current = read("marina.toml")
     if current is None:
-        put("fleet.toml", encode(values))
+        put("marina.toml", encode(values))
     elif tomllib.loads(current.decode()) != values:
-        raise ValueError("Existing project manifest differs. Review fleet.toml first.")
+        raise ValueError("Existing project manifest differs. Review marina.toml first.")
     put("AGENTS.md", managed(read("AGENTS.md") or b"", GUIDANCE))
     old = read("t3.json")
     t3 = (
@@ -288,17 +296,26 @@ def project_files(read, values, cfg):
         if old is not None
         else {"$schema": "https://t3.codes/schema/t3.json"}
     )
-    if not isinstance(t3, dict) or not isinstance(t3.setdefault("scripts", []), list):
+    if (
+        not isinstance(t3, dict)
+        or not isinstance(t3.setdefault("scripts", []), list)
+        or not all(isinstance(item, dict) for item in t3["scripts"])
+    ):
         raise ValueError("Expected a T3 project object with a scripts array")
     for action in scripts(cfg):
-        if not any(item.get("name") == action["name"] for item in t3["scripts"]):
+        existing = next(
+            (item for item in t3["scripts"] if item.get("name") == action["name"]), None
+        )
+        if existing is None:
             t3["scripts"].append(action)
+        elif existing.get("command") == action["command"].replace("marina ", "fleet "):
+            existing["command"] = action["command"]
     if len(t3["scripts"]) > 50:
         raise ValueError("T3 supports up to 50 shared project scripts")
     if old is None or t3 != json.loads(old):
         put("t3.json", json_bytes(t3))
     files = skill_files()
-    prefix = ".agents/skills/boat-fleet/"
+    prefix = ".agents/skills/t3-marina/"
     for path, data in files.items():
         existing = read(prefix + path)
         if existing is not None and existing != data:
@@ -311,17 +328,17 @@ def project_files(read, values, cfg):
         obj = json.loads(lock)
         if obj.get("version") != 1 or not isinstance(obj.get("skills"), dict):
             raise ValueError("Unknown skills-lock.json schema")
-        row = dict(
-            source=SOURCE,
-            sourceType="github",
-            skillPath="skills/boat-fleet/SKILL.md",
-            computedHash=skill_hash(files),
-        )
-        prior = obj["skills"].get("boat-fleet")
+        row = {
+            "source": SOURCE,
+            "sourceType": "github",
+            "skillPath": "skills/t3-marina/SKILL.md",
+            "computedHash": skill_hash(files),
+        }
+        prior = obj["skills"].get("t3-marina")
         if prior and prior != row:
-            raise ValueError("Different Fleet skill in skills-lock.json")
+            raise ValueError("Different Marina skill in skills-lock.json")
         if not prior:
-            obj["skills"]["boat-fleet"] = row
+            obj["skills"]["t3-marina"] = row
             obj["skills"] = dict(sorted(obj["skills"].items()))
             put("skills-lock.json", json_bytes(obj))
     return changes
@@ -358,6 +375,7 @@ def defaults(root, args, existing):
             ],
             stdout=subprocess.PIPE,
             text=True,
+            check=False,
         )
         ref = result.stdout.strip() or "HEAD"
     files = set(
@@ -368,13 +386,13 @@ def defaults(root, args, existing):
     profile = args.profile or (
         "node" if files & {"package-lock.json", "pnpm-lock.yaml"} else "shell"
     )
-    result = dict(
-        version=1,
-        project=name,
-        profile=profile,
-        ref=ref,
-        ttl=args.ttl if args.ttl is not None else provider.DEFAULT_TTL,
-    )
+    result = {
+        "version": 1,
+        "project": name,
+        "profile": profile,
+        "ref": ref,
+        "ttl": args.ttl if args.ttl is not None else provider.DEFAULT_TTL,
+    }
     if args.recipe:
         result["recipe"] = args.recipe
     elif profile == "shell" and {"uv.lock", "pyproject.toml"} <= files:
@@ -402,9 +420,11 @@ def configure(args, registry):
             ),
             None,
         )
-        file = safe_read(root, "fleet.toml")
+        file = safe_read(root, "marina.toml")
+        if file is None:
+            file = safe_read(root, "fleet.toml")
         if args.cmd == "trust" and file is None:
-            raise ValueError("Missing fleet.toml. Use fleet init.")
+            raise ValueError("Missing marina.toml. Use marina init.")
         values = (
             tomllib.loads(file.decode())
             if file is not None
@@ -472,7 +492,7 @@ def configure(args, registry):
                     print("Already prepared " + ref)
                 else:
                     commit = recovery.commit(
-                        root, desired, base, "Configure remote development with Fleet"
+                        root, desired, base, "Configure remote development with Marina"
                     )
                     recovery.update(root, ref, commit, recovery.ZERO)
                     print(

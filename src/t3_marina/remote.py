@@ -37,9 +37,9 @@ def start():
             new = (
                 git(
                     "-c",
-                    "user.name=Fleet",
+                    "user.name=Marina",
                     "-c",
-                    "user.email=fleet@localhost",
+                    "user.email=marina@localhost",
                     "commit-tree",
                     tree,
                     "-p",

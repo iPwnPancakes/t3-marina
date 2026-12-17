@@ -7,13 +7,14 @@ import json
 import os
 import subprocess
 import sys
+import tarfile
 import tempfile
 import tomllib
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from boat_fleet import fleet, onboard, provider, recovery
+from t3_marina import bundle, cli, local, onboard, provider, recovery
 
 
 class Onboard(unittest.TestCase):
@@ -23,10 +24,11 @@ class Onboard(unittest.TestCase):
         self.repo.mkdir()
         self.enterContext(contextlib.chdir(self.repo))
         self.enterContext(
-            patch.dict(os.environ, T3CODE_THREAD_ID="new-thread", FLEET_SESSION="")
+            patch.dict(os.environ, T3CODE_THREAD_ID="new-thread", MARINA_SESSION="")
         )
         self.enterContext(patch.object(provider, "STATE", self.root / "state"))
-        self.enterContext(patch.object(fleet, "PROJECTS", self.root / "registry.json"))
+        self.enterContext(patch.object(local, "ROOT", self.root / "guides"))
+        self.enterContext(patch.object(cli, "PROJECTS", self.root / "registry.json"))
         self.enterContext(
             patch.object(recovery, "IDENTITY", self.root / "identity.json")
         )
@@ -53,10 +55,10 @@ class Onboard(unittest.TestCase):
 
     def cmd(self, *args):
         with (
-            patch.object(sys, "argv", ["fleet", *args]),
+            patch.object(sys, "argv", ["marina", *args]),
             contextlib.redirect_stdout(io.StringIO()) as out,
         ):
-            fleet.main()
+            cli.main()
             return out.getvalue()
 
     def test_remote_registration_guidance_and_lock_are_portable_and_idempotent(self):
@@ -64,11 +66,11 @@ class Onboard(unittest.TestCase):
             "init", "--ttl", "600", "--private-package", "acme/widget=acme/private"
         )
         self.assertTrue(json.loads(self.cmd("context"))["remote"])
-        self.assertEqual(fleet.project("demo")["ttl"], 600)
+        self.assertEqual(cli.project("demo")["ttl"], 600)
         self.assertEqual(
-            fleet.project("demo")["private_packages"], {"acme/widget": "acme/private"}
+            cli.project("demo")["private_packages"], {"acme/widget": "acme/private"}
         )
-        text = Path("fleet.toml").read_text()
+        text = Path("marina.toml").read_text()
         self.assertNotIn(str(self.root), text)
         self.assertNotIn("acme", text)
         self.assertEqual(tomllib.loads(text)["ref"], "origin/main")
@@ -76,51 +78,53 @@ class Onboard(unittest.TestCase):
         self.assertEqual(Path("AGENTS.md").read_text().count(onboard.MARK), 1)
         lock = json.loads(Path("skills-lock.json").read_text())
         self.assertEqual(lock["skills"]["original"]["source"], "local")
-        self.assertEqual(lock["skills"]["boat-fleet"]["source"], "iPwnPancakes/fleet")
         self.assertEqual(
-            lock["skills"]["boat-fleet"]["computedHash"],
+            lock["skills"]["t3-marina"]["source"], "iPwnPancakes/t3-marina"
+        )
+        self.assertEqual(
+            lock["skills"]["t3-marina"]["computedHash"],
             onboard.skill_hash(onboard.skill_files()),
         )
         self.assertTrue(
-            Path(".agents/skills/boat-fleet/references/runtime.md").is_file()
+            Path(".agents/skills/t3-marina/references/runtime.md").is_file()
         )
         project = json.loads(Path("t3.json").read_text())
         self.assertEqual(project["iconPath"], "app.svg")
-        self.assertEqual(project["scripts"][0], dict(name="Check", command="true"))
+        self.assertEqual(project["scripts"][0], {"name": "Check", "command": "true"})
         self.assertEqual(len(project["scripts"]), 4)
         self.assertNotIn("defaultThreadEnvMode", project)
         self.assertFalse(any(i.get("runOnWorktreeCreate") for i in project["scripts"]))
         before = self.git("diff")
         self.cmd("init")
         self.assertEqual(before, self.git("diff"))
-        fleet.PROJECTS.unlink()
+        cli.PROJECTS.unlink()
         self.cmd("trust")
-        self.assertNotIn("private_packages", fleet.project("demo"))
-        self.assertEqual(fleet.project("demo")["ttl"], 600)
+        self.assertNotIn("private_packages", cli.project("demo"))
+        self.assertEqual(cli.project("demo")["ttl"], 600)
 
     def test_branch_setup_keeps_host_dirty_work_and_can_repeat_without_commits(self):
         Path("AGENTS.md").write_text("dirty host instructions")
         self.git("add", "AGENTS.md")
         Path("AGENTS.md").write_text("unstaged instructions")
         previous = (self.repo / ".git/index").read_bytes()
-        args = ("init", "--branch", "fleet/setup")
+        args = ("init", "--branch", "marina/setup")
         self.cmd(*args, "--dry-run")
-        self.assertFalse(fleet.PROJECTS.exists())
-        self.assertEqual(self.git("branch", "--list", "fleet/setup"), "")
+        self.assertFalse(cli.PROJECTS.exists())
+        self.assertEqual(self.git("branch", "--list", "marina/setup"), "")
         self.cmd(*args)
-        head = self.git("rev-parse", "fleet/setup")
+        head = self.git("rev-parse", "marina/setup")
         self.assertEqual(
-            self.git("rev-parse", "fleet/setup^"), self.git("rev-parse", "origin/main")
+            self.git("rev-parse", "marina/setup^"), self.git("rev-parse", "origin/main")
         )
         self.assertTrue(
-            self.git("show", "fleet/setup:AGENTS.md").startswith("# Existing rules")
+            self.git("show", "marina/setup:AGENTS.md").startswith("# Existing rules")
         )
-        self.assertNotIn("dirty", self.git("show", "fleet/setup:AGENTS.md"))
+        self.assertNotIn("dirty", self.git("show", "marina/setup:AGENTS.md"))
         self.assertIn("Already prepared", self.cmd(*args))
-        self.assertEqual(head, self.git("rev-parse", "fleet/setup"))
+        self.assertEqual(head, self.git("rev-parse", "marina/setup"))
         self.assertEqual(previous, (self.repo / ".git/index").read_bytes())
         self.assertEqual(Path("AGENTS.md").read_text(), "unstaged instructions")
-        self.assertFalse(Path("fleet.toml").exists())
+        self.assertFalse(Path("marina.toml").exists())
 
     def test_host_only_keeps_project_untouched_and_installs_trusted_recipes(self):
         Path("pyproject.toml").write_text("[project]\n")
@@ -129,9 +133,9 @@ class Onboard(unittest.TestCase):
         self.git("-c", "commit.gpgsign=false", "commit", "-qm", "uv")
         self.cmd("init", "--host-only", "--ref", "HEAD")
         self.assertEqual(self.git("status", "--short"), "")
-        cfg = fleet.project("demo")
+        cfg = cli.project("demo")
         self.assertEqual(cfg["recipe"], "uv")
-        self.assertIn(b"sync --locked --all-groups", fleet.setup_script(cfg))
+        self.assertIn(b"sync --locked --all-groups", cli.setup_script(cfg))
         self.assertNotIn("setup", cfg)
 
     def test_unknown_keys_paths_and_arbitrary_commands_are_never_trusted(self):
@@ -145,20 +149,27 @@ class Onboard(unittest.TestCase):
             'recipe="composer"\ncomposer_dir="../../other"',
             'private_packages={x="other"}',
         ):
-            Path("fleet.toml").write_text(base + setting)
+            Path("marina.toml").write_text(base + setting)
             with self.subTest(setting=setting), self.assertRaises(ValueError):
                 self.cmd("trust")
-            self.assertFalse(fleet.PROJECTS.exists())
+            self.assertFalse(cli.PROJECTS.exists())
+
+    def test_malformed_project_actions_are_rejected_before_writing(self):
+        Path("t3.json").write_text('{"scripts":["unexpected"]}')
+        with self.assertRaisesRegex(ValueError, "scripts array"):
+            self.cmd("init")
+        self.assertFalse(Path("marina.toml").exists())
+        self.assertFalse(cli.PROJECTS.exists())
 
     def test_symlinked_skill_or_foreign_content_never_overwritten(self):
         (self.root / "outside").mkdir()
         Path(".agents").symlink_to(self.root / "outside", target_is_directory=True)
         with self.assertRaises(ValueError):
             self.cmd("init")
-        self.assertFalse(Path("fleet.toml").exists())
+        self.assertFalse(Path("marina.toml").exists())
         self.assertFalse(list((self.root / "outside").iterdir()))
         Path(".agents").unlink()
-        skill = Path(".agents/skills/boat-fleet/SKILL.md")
+        skill = Path(".agents/skills/t3-marina/SKILL.md")
         skill.parent.mkdir(parents=True)
         skill.write_text("custom")
         with self.assertRaisesRegex(ValueError, "differs"):
@@ -174,12 +185,78 @@ class Onboard(unittest.TestCase):
             self.assertIn("Updated 0", self.cmd("install-skill", "--route"))
             self.assertTrue(path.read_text().startswith("User policies"))
             self.assertEqual(path.read_text().count(onboard.MARK), 1)
-            skill = self.root / ".claude/skills/boat-fleet/SKILL.md"
+            skill = self.root / ".claude/skills/t3-marina/SKILL.md"
             self.assertTrue(skill.is_file())
             skill.write_text("custom")
             with self.assertRaisesRegex(ValueError, "differs"):
                 self.cmd("install-skill")
             self.assertEqual(skill.read_text(), "custom")
+
+    def test_guide_without_thread_stays_out_of_project_skill_and_archive(self):
+        self.cmd("init", "--host-only")
+        with patch.dict(
+            os.environ, T3CODE_THREAD_ID="", MARINA_SESSION="", FLEET_SESSION=""
+        ):
+            path = Path(self.cmd("guide", "--path").strip())
+            self.assertFalse(path.exists())
+            self.assertEqual(path, local.ROOT / "demo/AGENTS.md")
+            self.assertEqual(str(path), self.cmd("guide", "--init").strip())
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            path.write_text("private-project-note")
+            self.cmd("guide", "--init")
+            self.assertEqual(self.cmd("guide"), "private-project-note")
+        self.assertEqual(self.git("status", "--short"), "")
+        self.assertEqual(json.loads(self.cmd("context"))["guide"], str(path))
+        self.assertNotIn("private-project-note", self.cmd("context"))
+        self.cmd("init")
+        self.assertIn("marina guide", Path("AGENTS.md").read_text())
+        self.assertIn(
+            "marina guide", Path(".agents/skills/t3-marina/SKILL.md").read_text()
+        )
+        self.assertNotIn(
+            b"private-project-note", b"".join(onboard.skill_files().values())
+        )
+        for filename in (
+            ".config/t3-marina/projects/demo/AGENTS.md",
+            ".marina/runtime.toml",
+        ):
+            f = Path(filename)
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("private-project-note")
+        self.git("add", ".")
+        self.git("-c", "commit.gpgsign=false", "commit", "-qm", "portable")
+        archive = self.root / "source.tar.gz"
+        bundle.archive(self.repo, "HEAD", archive)
+        with tarfile.open(archive) as files:
+            self.assertIn("marina.toml", files.getnames())
+            for item in files:
+                self.assertNotIn(
+                    b"private-project-note", files.extractfile(item).read()
+                )
+
+    def test_managed_fleet_guidance_and_default_scripts_upgrade_in_place(self):
+        Path("fleet.toml").write_text(
+            'version=1\nproject="demo"\nref="HEAD"\nprofile="shell"\n'
+        )
+        Path("AGENTS.md").write_text(
+            "Before\n<!-- boat-fleet:start -->\nold\n<!-- boat-fleet:end -->\nAfter\n"
+        )
+        scripts = onboard.scripts({"profile": "shell"})
+        for item in scripts:
+            item["command"] = item["command"].replace("marina ", "fleet ")
+        scripts[0]["command"] = "custom"
+        Path("t3.json").write_text(json.dumps({"scripts": scripts}))
+        self.cmd("trust")
+        self.cmd("init")
+        rules = Path("AGENTS.md").read_text()
+        self.assertTrue(rules.startswith("Before\n"))
+        self.assertTrue(rules.endswith("\nAfter\n"))
+        self.assertEqual(rules.count(onboard.MARK), 1)
+        self.assertNotIn("boat-fleet", rules)
+        actions = json.loads(Path("t3.json").read_text())["scripts"]
+        self.assertEqual(actions[0]["command"], "custom")
+        self.assertEqual(actions[1:], onboard.scripts({"profile": "shell"})[1:])
+        self.assertTrue(Path("fleet.toml").is_file())
 
     def test_skill_digest_uses_byte_lengths_and_lf(self):
         expected = hashlib.sha256(b"SKILL.md\x004\x00a\n\xc3\xa9").hexdigest()
@@ -188,7 +265,7 @@ class Onboard(unittest.TestCase):
     def test_private_package_url_must_match_host_permission(self):
         with patch.object(subprocess, "run") as proc:
             with self.assertRaises(ValueError):
-                fleet.src.github_archive(
+                cli.src.github_archive(
                     "acme/widget", "a" * 40, "https://example.org/unrelated"
                 )
             proc.assert_not_called()

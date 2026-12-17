@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import test_remote
 
-from boat_fleet import fleet, provider
+from t3_marina import cli, provider
 
 
 class Jobs(unittest.TestCase):
@@ -42,7 +42,7 @@ class Jobs(unittest.TestCase):
 
     def launch(self):
         with patch.object(
-            fleet, "runtime", return_value=json.dumps(self.row).encode()
+            cli, "runtime", return_value=json.dumps(self.row).encode()
         ) as run:
             result = self.cmd(
                 "exec", "--detach", "--ttl", "900", "--", "mytool", "two words"
@@ -105,21 +105,19 @@ class Jobs(unittest.TestCase):
             ):
                 self.assertIn(self.task()["saved"], self.cmd(*args, "--dry-run"))
             with (
-                patch.object(fleet.publish, "push", side_effect=AssertionError("push")),
-                patch.object(
-                    fleet.publish, "github", side_effect=AssertionError("api")
-                ),
+                patch.object(cli.publish, "push", side_effect=AssertionError("push")),
+                patch.object(cli.publish, "github", side_effect=AssertionError("api")),
                 self.assertRaisesRegex(RuntimeError, "running"),
             ):
                 self.cmd(*args)
         self.state.update(running=False, exitCode=0, status="exited")
-        with patch.object(fleet.publish, "push") as push:
+        with patch.object(cli.publish, "push") as push:
             self.cmd("publish")
             push.assert_called_once()
         self.cmd("down")
         with (
             patch.object(provider, "query", side_effect=AssertionError("network")),
-            patch.object(fleet.publish, "push") as push,
+            patch.object(cli.publish, "push") as push,
         ):
             self.cmd("publish")
             push.assert_called_once()
@@ -153,7 +151,7 @@ class Jobs(unittest.TestCase):
         self.assertNotIn("job", self.task())
 
     def test_ambiguous_start_blocks_further_writes_and_never_repeats_command(self):
-        with patch.object(fleet, "runtime", return_value=b"{}") as run:
+        with patch.object(cli, "runtime", return_value=b"{}") as run:
             with self.assertRaisesRegex(RuntimeError, "confirm"):
                 self.cmd("exec", "--detach", "--", "test-tool")
             self.assertEqual(run.call_count, 1)
@@ -162,14 +160,14 @@ class Jobs(unittest.TestCase):
 
     def test_failed_warm_is_retried_before_the_next_command(self):
         self.cmd("down")
-        original = fleet.runtime
+        original = cli.runtime
 
         def failed(obj, action, *args, **kwargs):
             if action == "warm":
                 raise provider.RemoteError(1)
             return original(obj, action, *args, **kwargs)
 
-        with patch.object(fleet, "runtime", side_effect=failed):
+        with patch.object(cli, "runtime", side_effect=failed):
             with self.assertRaises(provider.RemoteError):
                 self.cmd("up")
             with self.assertRaises(provider.RemoteError):

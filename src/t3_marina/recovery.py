@@ -11,13 +11,14 @@ import sys
 import tempfile
 from pathlib import Path, PurePosixPath
 
-from . import bundle, provider as boat
+from . import bundle
+from . import provider as boat
 from .remote import FILES, LIMIT
 
 HELPER = "/home/user/fleet/remote.py"
 ZERO = "0" * 40
 REGULAR = ("100644", "100755")
-IDENTITY = Path.home() / ".config/t3-boat/identity.json"
+IDENTITY = Path.home() / ".config/t3-marina/identity.json"
 
 
 def remote(obj, *args, capture=True):
@@ -257,9 +258,9 @@ def branch_ref(repo, branch):
 def commit(repo, tree_id, parent, message, *, backup=False):
     if not message.strip():
         raise ValueError("Supply a commit message")
-    identity = {"name": "Fleet", "email": "fleet@localhost"} if backup else None
+    identity = {"name": "Marina", "email": "marina@localhost"} if backup else None
     if not backup and IDENTITY.exists():
-        # Prefer a configured repository identity over the optional Fleet fallback.
+        # Prefer a configured repository identity over the optional Marina fallback.
         try:
             git(repo, "config", "--get", "user.email")
             git(repo, "config", "--get", "user.name")
@@ -288,7 +289,7 @@ def update(repo, ref, new, expected):
         "update-ref",
         "--no-deref",
         "-m",
-        "Fleet workspace",
+        "Marina workspace",
         ref,
         valid_oid(new),
         valid_oid(expected),
@@ -296,13 +297,21 @@ def update(repo, ref, new, expected):
 
 
 def checkpoint_ref(obj):
-    return "refs/fleet/checkpoints/" + boat.sid(obj["id"])
+    return "refs/marina/checkpoints/" + boat.sid(obj["id"])
+
+
+def legacy_checkpoint(obj, repo):
+    return oid_of(repo, "refs/fleet/checkpoints/" + boat.sid(obj["id"]))
 
 
 def checkpoint(obj, repo, tree_id):
     ref = checkpoint_ref(obj)
     last = oid_of(repo, ref)
-    parent = obj["target"] if last == ZERO else last
+    # Continue a previous checkpoint chain even when the next change is a
+    # return to the original base. Leave the older ref intact for old clients.
+    parent = last if last != ZERO else legacy_checkpoint(obj, repo)
+    if parent == ZERO:
+        parent = obj["target"]
     if tree_of(repo, parent) == tree_id:
         return
     new = commit(repo, tree_id, parent, "Checkpoint " + obj["name"], backup=True)
@@ -331,13 +340,13 @@ def show(repo, obj, tree_id, *, status=False, base=False):
 
 
 def save(obj, repo, tree_id, branch, message):
-    branch = branch or obj.get("branch") or "fleet/" + obj["name"]
+    branch = branch or obj.get("branch") or "marina/" + obj["name"]
     ref = branch_ref(repo, branch)
     previous = obj.get("saved") if obj.get("branch") == branch else None
     current = oid_of(repo, ref)
     if current != (previous or ZERO):
         raise ValueError(
-            "Branch already exists or moved outside Fleet. Choose a new branch."
+            "Branch already exists or moved outside Marina. Choose a new branch."
         )
     parent = previous or obj["target"]
     if tree_of(repo, parent) == tree_id:
@@ -355,6 +364,8 @@ def recover(obj, repo, branch):
         raise ValueError("Expected a remote thread workspace")
     ref = branch_ref(repo, branch)
     latest = oid_of(repo, checkpoint_ref(obj))
+    if latest == ZERO:
+        latest = legacy_checkpoint(obj, repo)
     if latest == ZERO:
         raise ValueError("No checkpoint found. Inspect the task or a saved branch.")
     update(repo, ref, latest, ZERO)

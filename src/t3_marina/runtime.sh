@@ -14,8 +14,8 @@ if [[ -f "$ROOT/java-home" ]]; then
     export JAVA_HOME PATH="$JAVA_HOME/bin:$PATH"
 fi
 profile=$(cat "$ROOT/profile")
-if [[ $profile == monitor ]]; then
-    source "$ROOT/monitor.sh"
+if [[ $profile == sail ]]; then
+    source "$ROOT/sail.sh"
 else
     source "$ROOT/node.sh"
 fi
@@ -24,9 +24,9 @@ fi
 source_files() {
     if [[ ! -f "$ROOT/initialized" ]]; then
         tar -xzf "$ROOT/source.tar.gz" -C "$APP" --no-same-owner
-        git init -q -b fleet
+        git init -q -b marina
         git add -f -- .
-        git -c user.name=Fleet -c user.email=fleet@localhost -c commit.gpgsign=false commit -qm "Prepared source"
+        git -c user.name=Marina -c user.email=marina@localhost -c commit.gpgsign=false commit -qm "Prepared source"
         touch "$ROOT/initialized"
         rm "$ROOT/source.tar.gz"
     fi
@@ -56,11 +56,11 @@ check_cache() (
     mkdir "$scratch/app"
     git archive HEAD | tar xf - -C "$scratch/app"
     cd "$scratch/app"
-    if [[ $profile == monitor ]]; then
+    if [[ $profile == sail ]]; then
         ln -s "$CACHE" "$scratch/cache"
         ROOT="$scratch"
         APP="$scratch/app"
-        cache_check_monitor
+        cache_check_sail
     elif [[ $profile != shell ]]; then
         export npm_config_offline=true COREPACK_ENABLE_NETWORK=0
         if [[ -f pnpm-lock.yaml ]]; then
@@ -70,7 +70,7 @@ check_cache() (
         fi
         test -d node_modules
         echo "Offline package install passed in a clean directory."
-        if [[ -f "$ROOT/dnd-ready" ]]; then
+        if [[ ${MARINA_SERVER:-} == 1 ]]; then
             (cd server && COMPOSER_CACHE_DIR="$CACHE/composer" COMPOSER_DISABLE_NETWORK=1 composer install --no-interaction --no-progress --prefer-dist >"$scratch/composer.log" 2>&1) || { tail -18 "$scratch/composer.log"; exit 1; }
             test -s server/vendor/autoload.php
             echo "Offline Composer install passed in a clean directory."
@@ -117,7 +117,7 @@ case "$action" in
         git diff --quiet HEAD -- || { echo "Unexpected tracked edits in template. Use --cold." >&2; exit 1; }
         cd "$ROOT"
         python3 -c 'import shutil;shutil.rmtree("app")'
-        rm -f initialized prepared dev.apk dnd-ready composer-dir uv-ready
+        rm -f initialized prepared dev.apk composer-dir uv-ready
         ;;
     warm)
         if [[ -s "$ROOT/composer-dir" ]]; then
@@ -134,7 +134,7 @@ case "$action" in
     verify) verify ;;
     cache-test) check_cache ;;
     frontend)
-        if [[ $profile == node && -f "$ROOT/dnd-ready" ]]; then dnd_frontend "$@"; else frontend "$@"; fi
+        if [[ $profile == node && ${MARINA_SERVER:-} == 1 ]]; then server_frontend "$@"; else frontend "$@"; fi
         ;;
     infra) infra ;;
     android) android "$@" ;;

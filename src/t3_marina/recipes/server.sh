@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# D&D Companion uses a Vite frontend and a separate Laravel API.
+# Prepare a Vite frontend and a Laravel API in server/.
 set -euo pipefail
 root="$HOME/fleet"
 test "$PWD" = "$root/app" && test -f server/composer.lock
@@ -12,13 +12,17 @@ if ! php -r 'exit((int) (!extension_loaded("pdo_sqlite") || !extension_loaded("m
     sudo -n apt-get update -qq
     sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -qq -y php8.4-sqlite3 php8.4-mbstring php8.4-xml
 fi
-npm run build:rules
+if [[ -n ${MARINA_SERVER_NPM_SCRIPT:-} ]]; then npm run "$MARINA_SERVER_NPM_SCRIPT"; fi
 (
     cd server
     mkdir -p database bootstrap/cache storage/{framework/{sessions,views,cache/data,testing},logs,app/private}
     composer install --no-interaction --no-progress --prefer-dist >"$root/composer.log" 2>&1 || { tail -18 "$root/composer.log"; exit 1; }
-    composer setup --no-interaction
+    if [[ -n ${MARINA_SERVER_COMPOSER_SCRIPT:-} ]]; then
+        composer run-script --no-interaction "$MARINA_SERVER_COMPOSER_SCRIPT"
+    else
+        touch database/database.sqlite
+        APP_ENV=local DB_CONNECTION=sqlite DB_DATABASE="$PWD/database/database.sqlite" php artisan migrate --no-interaction
+    fi
     rm -f .env
     test -s database/database.sqlite
 )
-touch "$root/dnd-ready"

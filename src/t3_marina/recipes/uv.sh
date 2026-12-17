@@ -3,7 +3,7 @@
 set -euo pipefail
 root="$HOME/fleet"
 test "$PWD" = "$root/app" && test -s uv.lock && test -s pyproject.toml
-mkdir -p "$root/bin" "$FLEET_CACHE/uv" "$FLEET_CACHE/python"
+mkdir -p "$root/bin" "$MARINA_CACHE/uv" "$MARINA_CACHE/python"
 if [[ ! -x "$root/bin/uv-0.12.10" ]]; then
     (
         cd "$root/bin"

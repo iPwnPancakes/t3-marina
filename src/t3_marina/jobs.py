@@ -13,7 +13,7 @@ echo 'VM resources'
 df -h .
 free -h
 ps -eo comm,etime,pcpu,rss --sort=-rss | head -13
-if [ -f ../profile ] && [ "$(cat ../profile)" = monitor ]; then
+if [ -f ../profile ] && [ "$(cat ../profile)" = sail ]; then
   docker ps -a --format '{{.Names}}  {{.Status}}'
 fi
 echo 'Tracked changes from the VM baseline'
@@ -43,12 +43,12 @@ def start(obj, args, ttl, runtime):
             raise ValueError("Invalid detached process")
     except (ValueError, KeyError, TypeError) as exc:
         raise RuntimeError(
-            "Cannot confirm job launch. Check fleet inspect before retrying."
+            "Cannot confirm job launch. Check marina inspect before retrying."
         ) from exc
     job.update(pid=pid, startedAt=started)
     boat.save(obj)
     print(
-        f"Started job {pid}. Use fleet logs for progress or fleet wait for the result."
+        f"Started job {pid}. Use marina logs for progress or marina wait for the result."
     )
 
 
@@ -99,7 +99,7 @@ def require_idle(obj, state=None):
         return
     if row["running"]:
         raise RuntimeError(
-            f"Job {job['pid']} is running. Use fleet logs or fleet wait first."
+            f"Job {job['pid']} is running. Use marina logs or marina wait first."
         )
     job["finished"] = True
     boat.save(obj)
@@ -124,7 +124,7 @@ def observe(obj, args):
         print(f"{obj['name']}  {state}", flush=True)
         if state in boat.RUNNING:
             if obj.get("needs_warm"):
-                print("Runtime startup incomplete. Retry fleet up.", flush=True)
+                print("Runtime startup incomplete. Retry marina up.", flush=True)
             if obj.get("job"):
                 try:
                     print(summary(status(obj)), flush=True)
@@ -136,7 +136,7 @@ def observe(obj, args):
         raise RuntimeError(f"Job logs unavailable. VM is {state}.")
     if not obj.get("job"):
         raise ValueError(
-            "No background job in this thread. Use fleet exec --detach -- COMMAND."
+            "No background job in this thread. Use marina exec --detach -- COMMAND."
         )
     end = time.monotonic() + getattr(args, "timeout", 0)
     while True:
@@ -146,7 +146,7 @@ def observe(obj, args):
         remaining = end - time.monotonic()
         if remaining <= 0:
             raise RuntimeError(
-                summary(row) + ". Job is still running. Use fleet logs or fleet wait."
+                summary(row) + ". Job is still running. Use marina logs or marina wait."
             )
         time.sleep(min(3, remaining))
     print(summary(row), file=sys.stderr)

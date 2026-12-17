@@ -3,19 +3,19 @@
   "scripts": [
     {
       "name": "Boat · Start or resume",
-      "command": "fleet up",
+      "command": "marina up",
       "icon": "play",
       "runOnWorktreeCreate": false
     },
     {
       "name": "Boat · Link T3",
-      "command": "fleet up && fleet link \"$(fleet here)\"",
+      "command": "marina up && marina link \"$(marina here)\"",
       "icon": "configure",
       "runOnWorktreeCreate": false
     },
     {
       "name": "Boat · Stop",
-      "command": "fleet down",
+      "command": "marina down",
       "icon": "configure",
       "runOnWorktreeCreate": false
     }

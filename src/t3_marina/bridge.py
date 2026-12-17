@@ -88,6 +88,7 @@ def pair(url, credential):
         capture_output=True,
         input=f"{url} {credential}\n".encode(),
         timeout=60,
+        check=False,
     )
     if result.returncode:
         raise RuntimeError(
@@ -168,32 +169,36 @@ def forward(obj, remote_port=PORT):
         yield proc, f"http://127.0.0.1:{port}"
 
 
-def mobile(android, monitor):
+def mobile(android, sail, probe_path, probe_status):
     """Relay the development API between two private, loopback-only Boat endpoints."""
     b.execute(
         android,
         """python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",8181))'""",
     )
-    with forward(monitor, 8181) as (upstream, url):
+    with forward(sail, 8181) as (upstream, url):
         port = int(url.rsplit(":", 1)[1])
         with tunnel(android, 8181, port, reverse=True) as downstream:
             b.execute(
                 android,
-                """set -eu
+                shlex.join(
+                    ["set", "--", "http://127.0.0.1:8181" + probe_path, probe_status]
+                )
+                + """
+set -eu
 for i in {1..30}; do
-    code=$(curl -s --max-time 4 -H 'Accept: application/json' -o /dev/null -w '%{http_code}' http://127.0.0.1:8181/mobile/user || :)
-    if [[ $code == 401 ]]; then
+    code=$(curl -s --max-time 4 -H 'Accept: application/json' -o /dev/null -w '%{http_code}' "$1" || :)
+    if [[ $code == "$2" ]]; then
         test "$(ss -lntH 'sport = :8181' | awk '{print $4}')" = '127.0.0.1:8181'
         exit 0
     fi
     sleep 1
 done
-echo "Expected a 401 from the isolated Monitor mobile API. Last status $code" >&2
+echo "Expected HTTP $2 from the isolated development API. Last status $code" >&2
 exit 1""",
                 timeout=170,
             )
             print(
-                f"{android['name']} → {monitor['name']} at http://127.0.0.1:8181/mobile (private). Ctrl+C disconnects.",
+                f"{android['name']} → {sail['name']} at http://127.0.0.1:8181 (private). Ctrl+C disconnects.",
                 flush=True,
             )
             while upstream.poll() is None and downstream.poll() is None:
@@ -202,10 +207,10 @@ exit 1""",
                 except subprocess.TimeoutExpired:
                     if (
                         b.state(android) not in b.RUNNING
-                        or b.state(monitor) not in b.RUNNING
+                        or b.state(sail) not in b.RUNNING
                     ):
                         return
-            raise RuntimeError("A mobile API tunnel closed. Check fleet ls.")
+            raise RuntimeError("A mobile API tunnel closed. Check marina ls.")
 
 
 def connect(obj):
@@ -240,7 +245,7 @@ def connect(obj):
         token = json.loads(
             b.execute(
                 obj,
-                f"{binary} auth pairing create --base-dir {home} --ttl 2m --label fleet --json",
+                f"{binary} auth pairing create --base-dir {home} --ttl 2m --label marina --json",
                 capture=True,
             )
         )

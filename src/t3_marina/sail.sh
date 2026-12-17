@@ -8,16 +8,15 @@ env_file() {
     key=$(openssl rand -base64 32)
     pass=$(openssl rand -hex 16)
     cat > .env <<EOF
-APP_NAME=Monitor
+APP_NAME=${MARINA_SAIL_APP_NAME:-Laravel}
 APP_ENV=local
 APP_DEBUG=true
 APP_KEY=base64:$key
 APP_URL=http://127.0.0.1:8181
 APP_PORT=8181
 VITE_PORT=5173
-WORKTREE_HMR=1
-COMPOSE_PROJECT_NAME=fleetmonitor
-COMPOSE_FILE=compose.simple.yaml:compose.worktree.yaml:../boat.yaml
+COMPOSE_PROJECT_NAME=${MARINA_SAIL_PROJECT:-marina}
+COMPOSE_FILE=${MARINA_SAIL_COMPOSE:-compose.yaml}:../boat.yaml
 WWWGROUP=$(id -g)
 WWWUSER=$(id -u)
 DB_CONNECTION=sqlite
@@ -36,11 +35,11 @@ BROADCAST_CONNECTION=log
 MAIL_DRIVER=log
 MAIL_MAILER=log
 LOG_CHANNEL=single
-SIMULATOR_MANAGER_ENABLED=false
-MCP_ENABLED=false
 EOF
+    if [[ -n ${MARINA_SAIL_ENV:-} ]]; then printf '%s\n' "$MARINA_SAIL_ENV" >>.env; fi
     chmod 600 .env
-    mkdir -p .cache bootstrap/cache storage/{framework/{sessions,views,cache/data,testing},logs,app/public} "$HOME/.config/monitor-composer"
+    mkdir -p .cache bootstrap/cache storage/{framework/{sessions,views,cache/data,testing},logs,app/public}
+    if [[ -n ${MARINA_SAIL_CONFIG_DIR:-} ]]; then mkdir -p "$HOME/.config/$MARINA_SAIL_CONFIG_DIR"; fi
     touch database/database.sqlite
 }
 compose_files() {
@@ -125,7 +124,7 @@ prepare() {
     local image_inputs
     image_inputs=$( (cd vendor/laravel/sail/runtimes/8.4; sha256sum Dockerfile php.ini start-container supervisord.conf; id -g; echo 24) | sha256sum | cut -d ' ' -f 1)
     if [[ -f "$ROOT/sail.tar.zst" ]]; then
-        unset FLEET_SAIL_ID
+        unset MARINA_SAIL_ID
         docker load -i "$ROOT/sail.tar.zst"
         rm "$ROOT/sail.tar.zst"
         echo "$image_inputs" > "$ROOT/sail-inputs"
@@ -133,7 +132,7 @@ prepare() {
     if [[ -f "$ROOT/sail-inputs" ]] && [[ $(cat "$ROOT/sail-inputs") == "$image_inputs" ]]; then
         wait_image "$IMAGE"
     elif [[ -e "$ROOT/sail-inputs" ]] || ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-        unset FLEET_SAIL_ID
+        unset MARINA_SAIL_ID
         docker build --build-arg WWWGROUP="$(id -g)" --build-arg NODE_VERSION=24 \
           -t "$IMAGE" vendor/laravel/sail/runtimes/8.4 >"$ROOT/build.log" 2>&1 || { tail -20 "$ROOT/build.log"; return 1; }
     fi
@@ -151,7 +150,7 @@ EOF
     "$SAIL" npm cache verify >/dev/null
     "$SAIL" down
     sed -i 's/:..\/bootstrap.yaml$//' .env
-    if [[ -n ${FLEET_MYSQL_ID:-} && -n ${FLEET_REDIS_ID:-} ]]; then
+    if [[ -n ${MARINA_MYSQL_ID:-} && -n ${MARINA_REDIS_ID:-} ]]; then
         ensure_infra_images
     else
         for img in mysql:8.4 redis:alpine; do
@@ -161,7 +160,7 @@ EOF
     docker image inspect --format='{{index .RepoTags 0}} {{.Id}}' "$IMAGE" mysql:8.4 redis:alpine
     warm
     "$SAIL" artisan migrate --force --no-interaction >"$ROOT/migrations.log" 2>&1 || { tail -18 "$ROOT/migrations.log"; return 1; }
-    "$SAIL" artisan db:seed --class=InitialDataSeeder --no-interaction
+    if [[ -n ${MARINA_SAIL_SEEDER:-} ]]; then "$SAIL" artisan db:seed --class="$MARINA_SAIL_SEEDER" --no-interaction; fi
     if [[ ! -e public/storage && ! -L public/storage ]]; then "$SAIL" artisan storage:link; fi
     "$SAIL" down
     # Leave no containers in the template. Boat preserves unused tagged images.
@@ -172,12 +171,10 @@ warm() {
     compose_files
     select_image
     if [[ ! -f .env ]]; then env_file; fi
-    # A mobile client needs a distinct signing key per task. No account tokens
-    # or signing keys are stored in the reusable base.
-    if ! grep -q '^JWT_SECRET=' .env; then
-        local jwt
-        jwt=$(openssl rand -hex 32)
-        printf 'JWT_SECRET=%s\n' "$jwt" >>.env
+    # Generate a fresh optional signing key per task, never in the shared snapshot.
+    local key_name=${MARINA_SAIL_GENERATE_KEY:-}
+    if [[ -n $key_name ]] && ! grep -q "^$key_name=" .env; then
+        printf '%s=%s\n' "$key_name" "$(openssl rand -hex 32)" >>.env
     fi
     test -s vendor/autoload.php && test -x node_modules/.bin/vite || { echo "Missing warm install" >&2; return 1; }
     wait_image "$IMAGE"
@@ -191,10 +188,10 @@ warm() {
 wait_image() {
     local i expected="" actual
     case "$1" in
-        sail-8.4/app:latest) expected=${FLEET_SAIL_ID:-} ;;
-        fleet-sail-8.4:cached) expected=${FLEET_FAST_ID:-} ;;
-        mysql:8.4) expected=${FLEET_MYSQL_ID:-} ;;
-        redis:alpine) expected=${FLEET_REDIS_ID:-} ;;
+        sail-8.4/app:latest) expected=${MARINA_SAIL_ID:-} ;;
+        fleet-sail-8.4:cached) expected=${MARINA_FAST_ID:-} ;;
+        mysql:8.4) expected=${MARINA_MYSQL_ID:-} ;;
+        redis:alpine) expected=${MARINA_REDIS_ID:-} ;;
     esac
     for i in {1..160}; do
         if actual=$(docker image inspect --format '{{.Id}}' "$1" 2>/dev/null); then
@@ -286,7 +283,7 @@ verify() {
     "$SAIL" composer --version
     "$SAIL" npm --version
 }
-cache_check_monitor() {
+cache_check_sail() {
     local img cid
     env_file
     compose_files
@@ -305,7 +302,7 @@ services:
     mem_limit: 1500m
 EOF
     sed -i -e '/^COMPOSE_FILE=/s/$/:..\/offline.yaml:..\/check.yaml/' \
-        -e "s/^COMPOSE_PROJECT_NAME=.*/COMPOSE_PROJECT_NAME=fleetcheck$(openssl rand -hex 5)/" .env
+        -e "s/^COMPOSE_PROJECT_NAME=.*/COMPOSE_PROJECT_NAME=marinacheck$(openssl rand -hex 5)/" .env
     touch "$ROOT/compose-started"
     "$SAIL" up -d --no-build --pull never --no-deps laravel.test
     cid=$(docker compose ps -q laravel.test)
@@ -320,7 +317,7 @@ frontend() {
     local port=${1:-8181} host=127.0.0.1
     [[ $port =~ ^[1-9][0-9]{3,4}$ ]] && (( port >= 1024 && port <= 65535 )) || { echo 'Invalid port' >&2; return 1; }
     if [[ ! -f .env ]]; then env_file; fi
-    if [[ $port != 8181 ]]; then host="fleet-$port.localhost"; fi
+    if [[ $port != 8181 ]]; then host="marina-$port.localhost"; fi
     if ! grep -Fxq "APP_URL=http://$host:$port" .env; then
         sed -i "s|^APP_URL=.*|APP_URL=http://$host:$port|" .env
     fi
@@ -354,7 +351,7 @@ infra_up() {
         if (( SECONDS >= deadline )); then break; fi
         sleep 2
     done
-    echo "Service probes timed out (mysql=$mysql redis=$redis). Check fleet inspect and retry fleet up." >&2
+    echo "Service probes timed out (mysql=$mysql redis=$redis). Check marina inspect and retry marina up." >&2
     "$SAIL" ps -a --format '{{.Service}} {{.State}} {{.Health}}' >&2 || :
     return 1
 }
@@ -362,13 +359,14 @@ infra() {
     compose_files
     select_image
     if [[ ! -f .env ]]; then env_file; fi
-    sed -i -e 's/^COMPOSE_FILE=.*/COMPOSE_FILE=compose.yaml:compose.worktree.yaml:..\/boat.yaml:..\/infra.yaml/' -e 's/^DB_CONNECTION=.*/DB_CONNECTION=mysql/' -e 's/^DB_DATABASE=.*/DB_DATABASE=fleet/' \
+    sed -i -e "s|^COMPOSE_FILE=.*|COMPOSE_FILE=${MARINA_SAIL_INFRA_COMPOSE:-compose.yaml}:../boat.yaml:../infra.yaml|" \
+        -e 's/^DB_CONNECTION=.*/DB_CONNECTION=mysql/' -e "s/^DB_DATABASE=.*/DB_DATABASE=${MARINA_SAIL_DATABASE:-marina}/" \
         -e 's/^QUEUE_DRIVER=.*/QUEUE_DRIVER=redis/' -e 's/^QUEUE_CONNECTION=.*/QUEUE_CONNECTION=redis/' \
         -e 's/^CACHE_DRIVER=.*/CACHE_DRIVER=redis/' -e 's/^CACHE_STORE=.*/CACHE_STORE=redis/' .env
     infra_up
     "$SAIL" artisan migrate --no-interaction
     if [[ ! -e "$ROOT/infra-ready" ]]; then
-        "$SAIL" artisan db:seed --class=InitialDataSeeder --no-interaction
+        if [[ -n ${MARINA_SAIL_SEEDER:-} ]]; then "$SAIL" artisan db:seed --class="$MARINA_SAIL_SEEDER" --no-interaction; fi
         touch "$ROOT/infra-ready"
     fi
 }

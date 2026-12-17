@@ -1,13 +1,12 @@
 """Device SSH setup affects only its own entries and survives ordinary failures."""
 
 import json
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
-from boat_fleet import device
-from boat_fleet import provider
+from t3_marina import device, provider
 
 
 class Device(unittest.TestCase):

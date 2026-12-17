@@ -10,9 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from boat_fleet import bundle
-from boat_fleet import fleet
-from boat_fleet import provider
+from t3_marina import bundle, cli, provider
 
 
 class Source(unittest.TestCase):
@@ -68,10 +66,10 @@ class Source(unittest.TestCase):
         root = self.base / "fleet"
         app = root / "app"
         root.mkdir()
-        (root / "profile").write_text("monitor")
+        (root / "profile").write_text("sail")
         bundle.archive(self.repo, self.rev, root / "source.tar.gz")
-        for name in ["runtime.sh", "monitor.sh"]:
-            (root / name).write_bytes((fleet.BASE / name).read_bytes())
+        for name in ["runtime.sh", "sail.sh"]:
+            (root / name).write_bytes((cli.BASE / name).read_bytes())
         env = {**os.environ, "HOME": str(self.base)}
         subprocess.run(
             [
@@ -86,7 +84,10 @@ class Source(unittest.TestCase):
         def sync():
             (root / "next.patch").write_bytes(bundle.patch(self.repo, self.rev))
             return subprocess.run(
-                ["bash", root / "runtime.sh", "sync"], env=env, stderr=subprocess.PIPE
+                ["bash", root / "runtime.sh", "sync"],
+                env=env,
+                stderr=subprocess.PIPE,
+                check=False,
             )
 
         (self.repo / "app.txt").write_text("changed\n")
@@ -123,9 +124,9 @@ class Source(unittest.TestCase):
         root = self.base / "fleet"
         root.mkdir()
         (root / "profile").write_text("node")
-        (root / "node.sh").write_bytes((fleet.BASE / "node.sh").read_bytes())
+        (root / "node.sh").write_bytes((cli.BASE / "node.sh").read_bytes())
         value = subprocess.check_output(
-            ["bash", fleet.BASE / "runtime.sh", "exec", "printenv", "XDG_CACHE_HOME"],
+            ["bash", cli.BASE / "runtime.sh", "exec", "printenv", "XDG_CACHE_HOME"],
             env={**os.environ, "HOME": str(self.base)},
         )
         self.assertEqual(value.decode().strip(), str(root / "cache/xdg"))
@@ -176,14 +177,14 @@ class Source(unittest.TestCase):
             bundle.patch(self.repo, "HEAD", composer_dir="lib")
 
     def test_sqlite_snapshot_is_specific_to_its_preparation_inputs(self):
-        cfg = {"profile": "monitor", "repo": self.repo}
-        before = fleet.fingerprint(cfg, self.rev)
+        cfg = {"profile": "sail", "repo": self.repo}
+        before = cli.fingerprint(cfg, self.rev)
         changed = self.repo / "database" / "schema" / "schema.sql"
         changed.parent.mkdir(parents=True)
         changed.write_text("snapshot inputs")
         self.git("add", ".")
         self.git("-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
-        self.assertNotEqual(fleet.fingerprint(cfg, "HEAD"), before)
+        self.assertNotEqual(cli.fingerprint(cfg, "HEAD"), before)
         self.assertEqual(
             bundle.fingerprint(self.repo, self.rev),
             bundle.fingerprint(self.repo, "HEAD"),
@@ -202,12 +203,12 @@ class Source(unittest.TestCase):
 
 class Provider(unittest.TestCase):
     def setUp(self):
-        self.ok = dict(
-            canStart=True,
-            nextStartDollars=0,
-            activeSandboxes=0,
-            subscriptionRemainingSeconds=90000,
-        )
+        self.ok = {
+            "canStart": True,
+            "nextStartDollars": 0,
+            "activeSandboxes": 0,
+            "subscriptionRemainingSeconds": 90000,
+        }
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         p = patch.object(provider, "STATE", Path(self.tmp.name))
@@ -217,13 +218,13 @@ class Provider(unittest.TestCase):
     def test_no_paid_starts(self):
         provider.budget(self.ok, 1800)
         for args in [
-            dict(canStart=False),
-            dict(currentLimits={"activeSandboxes": 2}, activeSandboxes=2),
-            dict(starts={"hour": {"remaining": 0}}),
-            dict(nextStartDollars=0.01),
-            dict(nextStartDollars=None),
-            dict(subscriptionRemainingSeconds=1900),
-            dict(activeSandboxes=2, subscriptionRemainingSeconds=3100),
+            {"canStart": False},
+            {"currentLimits": {"activeSandboxes": 2}, "activeSandboxes": 2},
+            {"starts": {"hour": {"remaining": 0}}},
+            {"nextStartDollars": 0.01},
+            {"nextStartDollars": None},
+            {"subscriptionRemainingSeconds": 1900},
+            {"activeSandboxes": 2, "subscriptionRemainingSeconds": 3100},
         ]:
             with self.subTest(args=args), self.assertRaises(RuntimeError):
                 provider.budget({**self.ok, **args}, 1800)
@@ -234,29 +235,30 @@ class Provider(unittest.TestCase):
     def test_trial_remaining(self):
         self.assertEqual(
             provider.remaining(
-                dict(
-                    subscriptionStatus="trialing",
-                    trialComputeCapSeconds=90000,
-                    trialComputeUsedSeconds=1800,
-                    subscriptionRemainingSeconds=2000000,
-                )
+                {
+                    "subscriptionStatus": "trialing",
+                    "trialComputeCapSeconds": 90000,
+                    "trialComputeUsedSeconds": 1800,
+                    "subscriptionRemainingSeconds": 2000000,
+                }
             ),
             88200,
         )
         self.assertEqual(
             provider.remaining(
-                dict(
-                    billingStatus="subscription_required", trialComputeCapSeconds=90000
-                )
+                {
+                    "billingStatus": "subscription_required",
+                    "trialComputeCapSeconds": 90000,
+                }
             ),
             0,
         )
 
     def test_fail_closed_when_budget_is_unknown(self):
         for fields in [
-            dict(subscriptionRemainingSeconds=0, trialComputeUsedSeconds=3),
-            dict(subscriptionRemainingSeconds=2000000),
-            dict(trialComputeUsedSeconds=8),
+            {"subscriptionRemainingSeconds": 0, "trialComputeUsedSeconds": 3},
+            {"subscriptionRemainingSeconds": 2000000},
+            {"trialComputeUsedSeconds": 8},
         ]:
             self.assertEqual(
                 provider.remaining(
@@ -271,7 +273,7 @@ class Provider(unittest.TestCase):
             patch.object(provider.subprocess, "run") as fake,
         ):
             with self.assertRaises(RuntimeError):
-                provider.create(dict(name="check", kind="task"))
+                provider.create({"name": "check", "kind": "task"})
             fake.assert_not_called()
 
     def test_only_explicit_safe_forks_and_no_duplicate_starts(self):
@@ -287,7 +289,7 @@ class Provider(unittest.TestCase):
             ) as run,
         ):
             with contextlib.redirect_stdout(io.StringIO()):
-                provider.create(dict(name="first", kind="task"), source="bx_base")
+                provider.create({"name": "first", "kind": "task"}, source="bx_base")
             self.assertEqual(provider.get("first")["id"], "bx_test")
             cmd = run.call_args.args[0]
             self.assertIn("--no-env", cmd)
@@ -300,7 +302,7 @@ class Provider(unittest.TestCase):
                 {"BOAT_NO_UPDATE", "LANG", "HOME", "PATH"},
             )
             with self.assertRaises(ValueError):
-                provider.create(dict(name="first", kind="task"))
+                provider.create({"name": "first", "kind": "task"})
             self.assertEqual(run.call_count, 1)
             with self.assertRaises(ValueError):
                 provider.get("first", "template")
@@ -310,12 +312,12 @@ class Provider(unittest.TestCase):
             for kind, source in [("template", "bx_template"), ("task", None)]:
                 with self.assertRaisesRegex(ValueError, "new task fork"):
                     provider.create(
-                        dict(name="new", kind=kind, disposable=True), source=source
+                        {"name": "new", "kind": kind, "disposable": True}, source=source
                     )
             limits.assert_not_called()
 
     def test_stop_waits_for_snapshot(self):
-        obj = dict(name="first", kind="template", id="bx_test")
+        obj = {"name": "first", "kind": "template", "id": "bx_test"}
         with (
             patch.object(provider, "cli"),
             patch.object(
@@ -346,23 +348,23 @@ class Provider(unittest.TestCase):
             ("mount", base / "absent" / "missing"),
             ("base", base / "never"),
         ]:
-            obj = dict(
-                name=name,
-                id="bx_" + name,
-                workspace=str(path),
-                kind="template" if name == "base" else "task",
-            )
+            obj = {
+                "name": name,
+                "id": "bx_" + name,
+                "workspace": str(path),
+                "kind": "template" if name == "base" else "task",
+            }
             provider.save(obj)
-            catalog.append(dict(id=obj["id"], state="running"))
-        catalog.append(dict(id="bx_unknown", state="running"))
+            catalog.append({"id": obj["id"], "state": "running"})
+        catalog.append({"id": "bx_unknown", "state": "running"})
         with (
             patch.object(provider, "inventory", return_value=catalog),
             patch.object(provider, "stop") as stop,
             contextlib.redirect_stdout(io.StringIO()),
         ):
-            fleet.gc(False)
+            cli.gc(False)
             stop.assert_not_called()
-            fleet.gc(True)
+            cli.gc(True)
             stop.assert_called_once_with(provider.get("gone"))
 
     def test_timed_out_start_preserves_known_id_and_does_not_retry(self):
@@ -378,7 +380,7 @@ class Provider(unittest.TestCase):
             ) as run,
         ):
             with self.assertRaisesRegex(RuntimeError, "before retrying"):
-                provider.create(dict(name="check", kind="task"))
+                provider.create({"name": "check", "kind": "task"})
             self.assertEqual(provider.get("check")["id"], "bx_pending")
             self.assertEqual(run.call_count, 1)
 
@@ -403,33 +405,39 @@ class Provider(unittest.TestCase):
             ) as recover,
         ):
             with self.assertRaisesRegex(RuntimeError, "before retrying"):
-                provider.create(dict(name="timed-out", kind="task"))
+                provider.create({"name": "timed-out", "kind": "task"})
             self.assertEqual(provider.get("timed-out")["id"], "bx_lost")
-            self.assertIn("owner=t3-fleet", recover.call_args.args)
+            self.assertIn("owner=t3-marina", recover.call_args.args)
             self.assertRegex(recover.call_args.args[-1], r"^attempt=[a-f0-9]{24}$")
         with patch.object(
             provider,
             "query",
             return_value={"sandboxes": [{"id": "bx_first"}, {"id": "bx_second"}]},
         ):
-            other = dict(name="ambiguous", kind="task")
+            other = {"name": "ambiguous", "kind": "task"}
             provider.recover_attempt(other, "test", 600)
             self.assertNotIn("id", other)
             self.assertFalse(provider.record("ambiguous").exists())
 
     def test_concurrent_previews_have_distinct_ports(self):
-        with fleet.preview_port() as first, fleet.preview_port() as second:
+        with cli.preview_port() as first, cli.preview_port() as second:
             self.assertNotEqual(first, second)
-            with self.assertRaises(RuntimeError), fleet.preview_port(first):
+            with self.assertRaises(RuntimeError), cli.preview_port(first):
                 self.fail("double reservation")
-        with fleet.preview_port(first) as reopened:
+        with cli.preview_port(first) as reopened:
             self.assertEqual(first, reopened)
         for invalid in (0, 1, 65536):
-            with self.assertRaises(ValueError), fleet.preview_port(invalid):
+            with self.assertRaises(ValueError), cli.preview_port(invalid):
                 self.fail("invalid port")
 
     def test_stop_already_asleep_does_not_reissue_or_reset_retention(self):
-        obj = dict(name="task", kind="task", id="bx_one", state="stopped", stopped=100)
+        obj = {
+            "name": "task",
+            "kind": "task",
+            "id": "bx_one",
+            "state": "stopped",
+            "stopped": 100,
+        }
         with (
             patch.object(provider, "state", return_value="stopped"),
             patch.object(provider, "cli") as cli,
@@ -438,10 +446,14 @@ class Provider(unittest.TestCase):
             cli.assert_not_called()
             self.assertEqual(obj["stopped"], 100)
 
-    def test_monitor_exact_stop_and_existing_auto_stop(self):
-        obj = dict(
-            name="task", kind="task", id="bx_one", state="running", profile="monitor"
-        )
+    def test_sail_exact_stop_and_existing_auto_stop(self):
+        obj = {
+            "name": "task",
+            "kind": "task",
+            "id": "bx_one",
+            "state": "running",
+            "profile": "sail",
+        }
         with (
             patch.object(
                 provider,

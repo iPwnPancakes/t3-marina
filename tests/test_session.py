@@ -10,8 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from boat_fleet import fleet
-from boat_fleet import provider
+from t3_marina import cli, local, provider
 
 FAKE_BOAT = r"""#!/usr/bin/python3
 import json,os,pathlib,subprocess,sys,shutil
@@ -50,7 +49,7 @@ elif cmd=="exec":
 elif cmd=="info":
     show(sandbox={"state":(base/a[0]/"state").read_text()})
 elif cmd=="list":
-    show(sandboxes=[{"id":x.name,"state":(x/"state").read_text(),"snapshots":not (x/"disposable").exists()} for x in base.glob("bx_*")])
+    show(sandboxes=[{"id":x.name,"labels":{"owner":"t3-marina"},"state":(x/"state").read_text(),"snapshots":not (x/"disposable").exists()} for x in base.glob("bx_*")])
 elif cmd in ("stop","resume","extend"):
     (base/a[0]/"state").write_text("stopped" if cmd=="stop" else "running")
     if cmd=="stop" and (base/a[0]/"disposable").exists():
@@ -70,9 +69,11 @@ class Session(unittest.TestCase):
         self.boat = self.root / "boat"
         self.boat.write_text(FAKE_BOAT)
         self.boat.chmod(0o700)
+        ctx.enter_context(patch.dict(os.environ, FLEET_SESSION="", MARINA_SESSION=""))
+        ctx.enter_context(patch.object(local, "ROOT", self.root / "guides"))
         ctx.enter_context(patch.object(provider, "STATE", self.root / "state"))
         ctx.enter_context(patch.object(provider, "BOAT", self.boat))
-        ctx.enter_context(patch.object(fleet, "PROJECTS", self.root / "projects.json"))
+        ctx.enter_context(patch.object(cli, "PROJECTS", self.root / "projects.json"))
         ctx.enter_context(contextlib.chdir(self.repo))
         old = os.umask(0o077)
         self.addCleanup(os.umask, old)
@@ -98,10 +99,10 @@ class Session(unittest.TestCase):
 
     def cmd(self, *args):
         with (
-            patch.object(sys, "argv", ["fleet", *args]),
+            patch.object(sys, "argv", ["marina", *args]),
             contextlib.redirect_stdout(io.StringIO()) as out,
         ):
-            fleet.main()
+            cli.main()
             return out.getvalue().strip()
 
     def test_current_checkout_exec_checks_args_then_reuses_the_same_fork(self):
@@ -265,7 +266,7 @@ class Session(unittest.TestCase):
         )
         script = self.root / "setup.sh"
         script.write_text(
-            'test "$FLEET_COMPOSER_DIR" = backend && test -s "$HOME/fleet/composer.tar" || exit 1\ntouch "$HOME/fleet/checked"\n'
+            'test "$MARINA_COMPOSER_DIR" = backend && test -s "$HOME/fleet/composer.tar" || exit 1\ntouch "$HOME/fleet/checked"\n'
         )
         args = ("--setup", str(script), "--composer-dir")
         for bad in ("../backend", "/tmp", "missing"):
@@ -281,10 +282,10 @@ class Session(unittest.TestCase):
         new_tools = self.root / "tooling"
         new_tools.mkdir()
         for file in ("runtime.sh", "node.sh", "remote.py"):
-            shutil.copyfile(fleet.BASE / file, new_tools / file)
+            shutil.copyfile(cli.BASE / file, new_tools / file)
         self.cmd("prepare", "local", "--name", "original")
         original = provider.get("original")
-        with patch.object(fleet, "BASE", new_tools):
+        with patch.object(cli, "BASE", new_tools):
             with (new_tools / "node.sh").open("a") as f:
                 f.write("\n# changed live preview\n")
             self.cmd("create", "local", "warm")
@@ -321,7 +322,7 @@ class Session(unittest.TestCase):
         self.cmd("up")
         task = self.cmd("here")
         old = provider.get(task)["id"]
-        with self.assertRaisesRegex(ValueError, "fleet down"):
+        with self.assertRaisesRegex(ValueError, "marina down"):
             self.cmd("up", "--fresh")
         self.assertEqual(provider.get(task)["id"], old)
         self.cmd("down")
@@ -348,11 +349,11 @@ class Session(unittest.TestCase):
             "-qm",
             "changed",
         )
-        with patch.object(
-            fleet, "send_patch", side_effect=RuntimeError("disconnected")
+        with (
+            patch.object(cli, "send_patch", side_effect=RuntimeError("disconnected")),
+            self.assertRaisesRegex(RuntimeError, "disconnected"),
         ):
-            with self.assertRaisesRegex(RuntimeError, "disconnected"):
-                self.cmd("create", "local", "recovered")
+            self.cmd("create", "local", "recovered")
         self.cmd("resume", "recovered")
         obj = provider.get("recovered")
         self.assertTrue(obj["initialized"])

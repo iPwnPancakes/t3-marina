@@ -53,8 +53,6 @@ MANIFESTS = (
     "pnpm-workspace.yaml",
     "package-lock.json",
     "yarn.lock",
-    "compose.simple.yaml",
-    "compose.worktree.yaml",
     "compose.yaml",
     ".nvmrc",
     "app.config.js",
@@ -100,6 +98,7 @@ def allowed(name):
             ".codex",
             ".config",
             ".claude",
+            ".marina",
             ".fleet",
             "node_modules",
             "vendor",
@@ -166,7 +165,7 @@ def nested_input(p, apps):
     ) and PurePosixPath(p).name in MANIFESTS
 
 
-def patch(repo, rev, target=None, *, composer_dir=None):
+def patch(repo, rev, target=None, *, composer_dir=None, compose_files=()):
     refs = [rev] + ([target] if target else [])
     base = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", *refs]
     changed = [
@@ -185,6 +184,7 @@ def patch(repo, rev, target=None, *, composer_dir=None):
     if any(
         p in MANIFESTS
         or p in extra
+        or p in compose_files
         or p.startswith(("plugins/", "patches/"))
         or nested_input(p, apps)
         for p in changed
@@ -198,7 +198,7 @@ def patch(repo, rev, target=None, *, composer_dir=None):
     if re.search(
         rb"^(?:new file mode|old mode|new mode|deleted file mode) (?:120000|160000)",
         data,
-        re.M,
+        re.MULTILINE,
     ):
         raise ValueError("Refusing symlink/submodule sync")
     check_bytes("Git changes", data)

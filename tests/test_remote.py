@@ -10,8 +10,9 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from boat_fleet import fleet, provider, recovery
 import test_session
+
+from t3_marina import cli, provider, recovery
 
 
 class Remote(unittest.TestCase):
@@ -24,11 +25,11 @@ class Remote(unittest.TestCase):
         self.git("config", "user.email", "test@localhost")
         self.base = self.output("rev-parse", "HEAD")
         self.git("update-ref", "refs/remotes/origin/main", self.base)
-        cfg = fleet.projects()
+        cfg = cli.projects()
         cfg["local"].update(remote=True, ref="origin/main")
-        provider.write_json(fleet.PROJECTS, cfg)
+        provider.write_json(cli.PROJECTS, cfg)
         self.enterContext(
-            patch.dict(os.environ, T3CODE_THREAD_ID="alpha", FLEET_SESSION="")
+            patch.dict(os.environ, T3CODE_THREAD_ID="alpha", MARINA_SESSION="")
         )
         self.enterContext(contextlib.redirect_stderr(io.StringIO()))
         self.enterContext(
@@ -105,6 +106,30 @@ class Remote(unittest.TestCase):
         self.assertEqual(
             self.output("worktree", "list", "--porcelain").count("worktree "), 1
         )
+
+    def test_recovery_after_upgrade_preserves_and_continues_prior_checkpoints(self):
+        obj = {
+            "id": "bx_example",
+            "name": "example",
+            "target": self.base,
+            "session": "test",
+        }
+        (self.repo / "message").write_text("old work")
+        self.git("add", "message")
+        tree = self.output("write-tree")
+        old = recovery.commit(self.repo, tree, self.base, "old", backup=True)
+        legacy = "refs/fleet/checkpoints/bx_example"
+        self.git("update-ref", legacy, old)
+        with contextlib.redirect_stdout(io.StringIO()):
+            recovery.recover(obj, self.repo, "before")
+        self.assertEqual(self.output("show", "before:message"), "old work")
+        recovery.checkpoint(obj, self.repo, recovery.tree_of(self.repo, self.base))
+        with contextlib.redirect_stdout(io.StringIO()):
+            recovery.recover(obj, self.repo, "after")
+        self.assertEqual(self.output("rev-parse", "after^"), old)
+        self.assertEqual(self.output("show", "after:message"), "initial")
+        self.assertEqual(self.output("rev-parse", legacy), old)
+        self.assertFalse((self.root / "calls").exists())
 
     def test_apply_and_offline_recovery_on_stop(self):
         self.send(b"initial\n", "write", "message")
